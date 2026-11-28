@@ -11,10 +11,14 @@
   - 支持在后台一键切换全局模板并实时预览
 - **管理员后台（`/admin`）**：
   - 独立登录入口，基于 HttpOnly 签名 Cookie 鉴权，支持后台修改管理员用户名与密码
-  - 文章增删改查、草稿/发布状态切换、精选置顶、动态分类与标签
+  - **API Token 管理**：支持签发与吊销可按角色预设（`read` / `editor` / `admin`）或细粒度勾选权限的 Personal Access Token
+  - 文章增删改查、草稿/发布状态切换、精选置顶、动态分类与标签、免登签名草稿预览链接
   - **Markdown 双栏编辑器** 与 **富文本所见即所得编辑器** 自由切换
   - 主页信息全量配置（品牌名、Hero 标语、关于作者档案与头像、编者按、页脚版权）
   - 本地图片上传与媒体库管理（持久化至 Docker Volume）
+- **本地 AI Agent 远程管理（MCP Server + CLI）**：
+  - 仓库内置零额外依赖的 stdio MCP Server（`cli/mcp.js`）与命令行工具（`cli/index.js`），支持多环境配置（`~/.config/field-notes/config.json`）
+  - 支持远程编写/局部修改/发布文章、本地 `.md`（YAML Frontmatter）与正文/封面图片自动上传重写、分类安全删除与迁移、作者信息与头像更新、主页文案调整、模板切换与预览、站点配置快照导出与恢复
 - **开箱即用**：首次启动自动初始化数据表、管理员账号、默认分类，并将原有 6 篇旅行手记导入为 Markdown 种子数据；前台保留基于 `localStorage` 的「我的收藏」功能。
 
 ## Docker Compose 快速部署
@@ -52,4 +56,38 @@ docker compose down
 
 # 备份 PostgreSQL 数据
 docker compose exec postgres pg_dump -U blog blog > backup.sql
+
+# 本地语法检查（服务端 + CLI/MCP）
+npm run check
 ```
+
+## 通过本地 AI Agent 管理远端博客（MCP / CLI）
+
+需本地安装 Node.js 20+（无需额外安装第三方依赖，且不增加线上 Docker 镜像体积）：
+
+1. **签发 API Token**：登录远端后台 `/admin` → **「账号与安全」** → 在「AI Agent API Token 管理」中生成 Token（新建文章默认存为草稿，可按 `read` / `editor` / `admin` 预设或细粒度权限控制）。
+2. **配置本地连接环境**：
+
+```bash
+# 添加远端环境配置并设为默认
+node cli/index.js profile add prod --url https://your-blog.example.com --token fn_your_token_here
+
+# 验证连通性与当前 Token 权限
+node cli/index.js whoami
+```
+
+3. **接入本地 AI 客户端（Antigravity / Claude Code / Cursor 等）**：
+
+```json
+{
+  "mcpServers": {
+    "field-notes": {
+      "command": "node",
+      "args": ["/绝对路径/homepage/cli/mcp.js", "--profile", "prod"]
+    }
+  }
+}
+```
+
+- 完整 MCP 工具列表、CLI 子命令（`push`、`pull`、`backup`、`restore` 等）与环境变量用法见 [cli/README.md](./cli/README.md)。
+- 配套 Agent 操作规范与最佳实践见 [cli/SKILL.md](./cli/SKILL.md)。
