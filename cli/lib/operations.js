@@ -3,6 +3,7 @@ const path = require("path");
 const {
   parseFrontmatter,
   serializePostToMarkdown,
+  hasLocalImageRefs,
   resolveAndUploadLocalImage,
   processMarkdownLocalImages,
   extractTitleFromMarkdown,
@@ -457,21 +458,27 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "list_media",
-    description: "列出远端媒体图片库已上传文件。",
+    description: "列出远端媒体图片库已上传文件与目录统计，支持按目录（如 common / _drafts / 文章 Slug）或文章 ID 筛选。",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        folder: { type: "string", description: "按目录筛选（如 common、_drafts 或文章 Slug）" },
+        postId: { type: "integer", description: "按所属文章 ID 筛选" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "upload_media",
-    description: "上传本地图片文件到远端媒体库，返回可在文章或头像中引用的 /uploads/... URL。",
+    description: "上传本地图片文件到远端媒体库，可指定文章 ID/Slug 存入 /uploads/<slug>/ 目录（未指定则存入 /uploads/common/）。",
     inputSchema: {
       type: "object",
       required: ["filePath"],
       properties: {
         filePath: { type: "string", description: "本地图片文件路径" },
+        postId: { type: "integer", description: "关联文章 ID（优先使用该文章目录）" },
+        postSlug: { type: "string", description: "关联文章 Slug（无 postId 时按 Slug 建目录）" },
+        folder: { type: "string", description: "自定义目录名（如 common）" },
       },
       additionalProperties: false,
     },
@@ -566,10 +573,73 @@ async function executeOperation(client, name, args = {}) {
         category: args.category,
       });
 
-      let coverImage = args.coverImage;
       const uploadedImages = [];
+      const hasLocalImages = hasLocalImageRefs(args.contentMd, args.coverImage);
+
+      if (!hasLocalImages) {
+        const payload = cleanPostPayload({
+          title: args.title,
+          slug: args.slug,
+          contentMd: args.contentMd || "",
+          deck: args.deck,
+          excerpt: args.excerpt,
+          categoryId,
+          tags: args.tags,
+          place: args.place,
+          placeChar: args.placeChar,
+          coords: args.coords,
+          coverImage: args.coverImage,
+          coverAlt: args.coverAlt,
+          heroCaption: args.heroCaption,
+          notes: args.notes,
+          keywords: args.keywords,
+          readTime: args.readTime,
+          featuredTitle: args.featuredTitle,
+          isFeatured: args.isFeatured,
+          status: args.status || "draft",
+          publishedAt: args.publishedAt,
+        });
+        const res = await client.createPost(payload);
+        return {
+          post: res.post,
+          links: formatLinks(client, res.links),
+          uploadedImages,
+        };
+      }
+
+      // Create draft post first to obtain final unique post ID & slug before uploading images
+      const initialPayload = cleanPostPayload({
+        title: args.title,
+        slug: args.slug,
+        contentMd: "",
+        deck: args.deck,
+        excerpt: args.excerpt,
+        categoryId,
+        tags: args.tags,
+        place: args.place,
+        placeChar: args.placeChar,
+        coords: args.coords,
+        coverAlt: args.coverAlt,
+        heroCaption: args.heroCaption,
+        notes: args.notes,
+        keywords: args.keywords,
+        featuredTitle: args.featuredTitle,
+        isFeatured: false,
+        status: "draft",
+        publishedAt: args.publishedAt,
+      });
+      const created = await client.createPost(initialPayload);
+      const uploadOpts = { postId: created.post.id };
+
+      let coverImage = args.coverImage;
       if (coverImage) {
-        const coverRes = await resolveAndUploadLocalImage(coverImage, baseDir, client, cache);
+        const coverRes = await resolveAndUploadLocalImage(
+          coverImage,
+          baseDir,
+          client,
+          cache,
+          uploadOpts
+        );
         coverImage = coverRes.url;
         if (coverRes.uploaded) {
           uploadedImages.push({ localPath: args.coverImage, url: coverRes.url });
@@ -578,35 +648,25 @@ async function executeOperation(client, name, args = {}) {
 
       let contentMd = args.contentMd || "";
       if (contentMd) {
-        const processed = await processMarkdownLocalImages(contentMd, baseDir, client, cache);
+        const processed = await processMarkdownLocalImages(
+          contentMd,
+          baseDir,
+          client,
+          cache,
+          uploadOpts
+        );
         contentMd = processed.markdown;
         uploadedImages.push(...processed.uploadedImages);
       }
 
-      const payload = cleanPostPayload({
-        title: args.title,
-        slug: args.slug,
-        contentMd,
-        deck: args.deck,
-        excerpt: args.excerpt,
-        categoryId,
-        tags: args.tags,
-        place: args.place,
-        placeChar: args.placeChar,
-        coords: args.coords,
+      const finalPatch = cleanPostPayload({
         coverImage,
-        coverAlt: args.coverAlt,
-        heroCaption: args.heroCaption,
-        notes: args.notes,
-        keywords: args.keywords,
+        contentMd,
         readTime: args.readTime,
-        featuredTitle: args.featuredTitle,
         isFeatured: args.isFeatured,
         status: args.status || "draft",
-        publishedAt: args.publishedAt,
       });
-
-      const res = await client.createPost(payload);
+      const res = await client.patchPost(created.post.id, finalPatch);
       return {
         post: res.post,
         links: formatLinks(client, res.links),
@@ -618,6 +678,7 @@ async function executeOperation(client, name, args = {}) {
       const targetId = await resolvePostId(client, { id: args.id, slug: args.slug });
       const baseDir = args.baseDir ? path.resolve(args.baseDir) : process.cwd();
       const cache = new Map();
+      const uploadOpts = { postId: targetId };
       const categoryId =
         args.categoryId !== undefined || args.category !== undefined
           ? await resolveCategoryId(client, {
@@ -629,7 +690,13 @@ async function executeOperation(client, name, args = {}) {
       const uploadedImages = [];
       let coverImage = args.coverImage;
       if (coverImage) {
-        const coverRes = await resolveAndUploadLocalImage(coverImage, baseDir, client, cache);
+        const coverRes = await resolveAndUploadLocalImage(
+          coverImage,
+          baseDir,
+          client,
+          cache,
+          uploadOpts
+        );
         coverImage = coverRes.url;
         if (coverRes.uploaded) {
           uploadedImages.push({ localPath: args.coverImage, url: coverRes.url });
@@ -638,7 +705,13 @@ async function executeOperation(client, name, args = {}) {
 
       let contentMd = args.contentMd;
       if (contentMd !== undefined) {
-        const processed = await processMarkdownLocalImages(contentMd, baseDir, client, cache);
+        const processed = await processMarkdownLocalImages(
+          contentMd,
+          baseDir,
+          client,
+          cache,
+          uploadOpts
+        );
         contentMd = processed.markdown;
         uploadedImages.push(...processed.uploadedImages);
       }
@@ -717,19 +790,6 @@ async function executeOperation(client, name, args = {}) {
       const baseDir = path.dirname(absPath);
       const cache = new Map();
 
-      const uploadedImages = [];
-      let coverImage = fm.coverImage || fm.image;
-      if (coverImage) {
-        const coverRes = await resolveAndUploadLocalImage(coverImage, baseDir, client, cache);
-        coverImage = coverRes.url;
-        if (coverRes.uploaded) {
-          uploadedImages.push({ localPath: fm.coverImage || fm.image, url: coverRes.url });
-        }
-      }
-
-      const processed = await processMarkdownLocalImages(extracted.body, baseDir, client, cache);
-      uploadedImages.push(...processed.uploadedImages);
-
       const categoryId = await resolveCategoryId(client, {
         categoryId: fm.categoryId,
         category: fm.category,
@@ -747,6 +807,62 @@ async function executeOperation(client, name, args = {}) {
       }
 
       const nextStatus = args.status || (fm.status === "published" || fm.status === "draft" ? fm.status : undefined);
+      const rawCover = fm.coverImage || fm.image;
+      const hasLocalImages = hasLocalImageRefs(extracted.body, rawCover);
+      const uploadedImages = [];
+      let createdNew = false;
+
+      if (!targetId && hasLocalImages) {
+        const draftPayload = cleanPostPayload({
+          title,
+          slug: fm.slug,
+          contentMd: "",
+          deck: fm.deck,
+          excerpt: fm.excerpt,
+          categoryId,
+          tags: fm.tags,
+          place: fm.place,
+          placeChar: fm.placeChar,
+          coords: fm.coords,
+          coverAlt: fm.coverAlt || fm.imageAlt,
+          heroCaption: fm.heroCaption,
+          notes: fm.notes,
+          keywords: fm.keywords,
+          featuredTitle: fm.featuredTitle,
+          isFeatured: false,
+          status: "draft",
+          publishedAt: fm.publishedAt,
+        });
+        const created = await client.createPost(draftPayload);
+        targetId = created.post.id;
+        createdNew = true;
+      }
+
+      const uploadOpts = targetId ? { postId: targetId } : {};
+      let coverImage = rawCover;
+      if (coverImage) {
+        const coverRes = await resolveAndUploadLocalImage(
+          coverImage,
+          baseDir,
+          client,
+          cache,
+          uploadOpts
+        );
+        coverImage = coverRes.url;
+        if (coverRes.uploaded) {
+          uploadedImages.push({ localPath: rawCover, url: coverRes.url });
+        }
+      }
+
+      const processed = await processMarkdownLocalImages(
+        extracted.body,
+        baseDir,
+        client,
+        cache,
+        uploadOpts
+      );
+      uploadedImages.push(...processed.uploadedImages);
+
       const payload = cleanPostPayload({
         title,
         slug: fm.slug,
@@ -766,7 +882,7 @@ async function executeOperation(client, name, args = {}) {
         readTime: fm.readTime,
         featuredTitle: fm.featuredTitle,
         isFeatured: fm.isFeatured,
-        status: nextStatus || (targetId ? undefined : "draft"),
+        status: nextStatus || (targetId && !createdNew ? undefined : "draft"),
         publishedAt: fm.publishedAt,
       });
 
@@ -779,7 +895,7 @@ async function executeOperation(client, name, args = {}) {
       }
 
       return {
-        action: targetId ? "updated" : "created",
+        action: targetId && !createdNew ? "updated" : "created",
         post: res.post,
         links: formatLinks(client, res.links),
         uploadedImages,
@@ -862,7 +978,7 @@ async function executeOperation(client, name, args = {}) {
       let uploadedAvatar = null;
       const localAvatarInput = args.avatarPath || (args.avatarUrl && fs.existsSync(path.resolve(args.avatarUrl)) ? args.avatarUrl : null);
       if (localAvatarInput) {
-        const file = await client.uploadMediaFile(localAvatarInput);
+        const file = await client.uploadMediaFile(localAvatarInput, { folder: "common" });
         aboutPatch.avatarUrl = file.url;
         uploadedAvatar = file.url;
       }
@@ -966,9 +1082,13 @@ async function executeOperation(client, name, args = {}) {
     }
 
     case "list_media": {
-      const res = await client.listMedia();
+      const res = await client.listMedia({
+        folder: args.folder,
+        postId: args.postId,
+      });
       return {
         total: (res.media || []).length,
+        folders: res.folders || [],
         media: (res.media || []).map((m) => ({
           ...m,
           absoluteUrl: client.toAbsoluteUrl(m.url),
@@ -977,7 +1097,11 @@ async function executeOperation(client, name, args = {}) {
     }
 
     case "upload_media": {
-      const file = await client.uploadMediaFile(args.filePath);
+      const file = await client.uploadMediaFile(args.filePath, {
+        postId: args.postId,
+        postSlug: args.postSlug,
+        folder: args.folder,
+      });
       return {
         file: {
           ...file,

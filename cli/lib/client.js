@@ -53,7 +53,7 @@ class FieldNotesClient {
     return data;
   }
 
-  async uploadMediaFile(localFilePath) {
+  async uploadMediaFile(localFilePath, options = {}) {
     const absPath = path.resolve(localFilePath);
     if (!fs.existsSync(absPath)) {
       throw new Error(`本地图片文件不存在: ${absPath}`);
@@ -71,9 +71,28 @@ class FieldNotesClient {
 
     const buffer = fs.readFileSync(absPath);
     const form = new FormData();
+    const qs = new URLSearchParams();
+    if (options.postId !== undefined && options.postId !== null && options.postId !== "") {
+      const val = String(options.postId);
+      qs.set("postId", val);
+      form.append("postId", val);
+    } else if (options.postSlug) {
+      const val = String(options.postSlug);
+      qs.set("postSlug", val);
+      form.append("postSlug", val);
+    } else if (options.folder) {
+      const val = String(options.folder);
+      qs.set("folder", val);
+      form.append("folder", val);
+    }
+    if (options.forDraft) {
+      qs.set("forDraft", "true");
+      form.append("forDraft", "true");
+    }
     form.append("file", new Blob([buffer], { type: mime }), path.basename(absPath));
 
-    const url = `${this.baseUrl}/api/admin/media`;
+    const query = qs.toString();
+    const url = `${this.baseUrl}/api/admin/media${query ? `?${query}` : ""}`;
     let res;
     try {
       res = await fetch(url, {
@@ -176,8 +195,14 @@ class FieldNotesClient {
     return this.request("POST", "/api/admin/settings/preview-link", { template });
   }
 
-  listMedia() {
-    return this.request("GET", "/api/admin/media");
+  listMedia(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.folder) qs.set("folder", String(params.folder));
+    if (params.postId !== undefined && params.postId !== null && params.postId !== "") {
+      qs.set("postId", String(params.postId));
+    }
+    const query = qs.toString();
+    return this.request("GET", `/api/admin/media${query ? `?${query}` : ""}`);
   }
 
   deleteMedia(id) {

@@ -15,6 +15,15 @@ const {
 } = require("../middleware/auth");
 const { estimateReadTime, slugify, splitFeaturedTitle } = require("../utils/markdown");
 const {
+  TEMP_FOLDER,
+  safeResolveUploadPath,
+  buildMediaUrl,
+  resolveUploadTarget,
+  moveFileSyncCrossDevice,
+  cleanupEmptyUploadDir,
+  archivePostMedia,
+} = require("../utils/media");
+const {
   discoverTemplates,
   isValidTemplate,
   resolveTemplateId,
@@ -30,7 +39,9 @@ const router = express.Router();
 router.use(requireAdmin);
 router.use(tokensRouter);
 
+const TEMP_UPLOAD_DIR = path.join(config.uploadDir, TEMP_FOLDER);
 fs.mkdirSync(config.uploadDir, { recursive: true });
+fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
 
 const ALLOWED_MIME = new Map([
   ["image/jpeg", ".jpg"],
@@ -42,7 +53,10 @@ const ALLOWED_MIME = new Map([
 ]);
 
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, config.uploadDir),
+  destination: (req, file, cb) => {
+    fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
+    cb(null, TEMP_UPLOAD_DIR);
+  },
   filename: (req, file, cb) => {
     const ext =
       ALLOWED_MIME.get(file.mimetype) ||
@@ -263,6 +277,7 @@ router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
       await db.query("UPDATE posts SET is_featured = FALSE WHERE is_featured = TRUE");
     }
 
+    const rawCoverImage = String(b.image || b.coverImage || "").trim();
     const inserted = await db.query(
       `INSERT INTO posts (
         slug, title, featured_title, deck, excerpt, content_md,
@@ -287,7 +302,7 @@ router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
         String(b.place || "").trim(),
         String(b.placeChar || "").trim(),
         String(b.coords || "").trim(),
-        String(b.image || b.coverImage || "").trim(),
+        rawCoverImage,
         String(b.imageAlt || b.coverAlt || "").trim(),
         String(b.heroCaption || "").trim(),
         JSON.stringify(notes),
@@ -299,7 +314,23 @@ router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
       ]
     );
 
-    const post = await fetchSerializedPostById(inserted.rows[0].id);
+    const newPostId = inserted.rows[0].id;
+    const archived = await archivePostMedia(db, {
+      postId: newPostId,
+      targetSlug: slug,
+      coverImage: rawCoverImage,
+      contentMd,
+      includeDraftOnly: false,
+    });
+    if (archived.coverImage !== rawCoverImage || archived.contentMd !== contentMd) {
+      await db.query("UPDATE posts SET cover_image = $1, content_md = $2 WHERE id = $3", [
+        archived.coverImage,
+        archived.contentMd,
+        newPostId,
+      ]);
+    }
+
+    const post = await fetchSerializedPostById(newPostId);
     res.status(201).json({ post, links: buildPostLinks(post) });
   } catch (err) {
     next(err);
@@ -377,7 +408,7 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
     );
   }
 
-  const coverImage =
+  const rawCoverImage =
     b.image !== undefined
       ? String(b.image || "").trim()
       : b.coverImage !== undefined
@@ -389,6 +420,14 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       : b.coverAlt !== undefined
       ? String(b.coverAlt || "").trim()
       : row.cover_alt;
+
+  const archived = await archivePostMedia(db, {
+    postId: id,
+    targetSlug: slug,
+    coverImage: rawCoverImage,
+    contentMd,
+    includeDraftOnly: true,
+  });
 
   await db.query(
     `UPDATE posts SET
@@ -420,13 +459,13 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       JSON.stringify(featuredTitle),
       String(b.deck ?? row.deck).trim(),
       String(b.excerpt ?? row.excerpt).trim(),
-      contentMd,
+      archived.contentMd,
       categoryId,
       JSON.stringify(tags),
       String(b.place ?? row.place).trim(),
       String(b.placeChar ?? row.place_char).trim(),
       String(b.coords ?? row.coords).trim(),
-      coverImage,
+      archived.coverImage,
       coverAlt,
       String(b.heroCaption ?? row.hero_caption).trim(),
       JSON.stringify(notes),
@@ -808,10 +847,50 @@ router.post(
 
 router.get("/media", requireScope("media:read"), async (req, res, next) => {
   try {
-    const result = await db.query(
-      "SELECT id, filename, original_name, mime_type, size_bytes, url, created_at FROM media ORDER BY created_at DESC, id DESC"
-    );
-    res.json({ media: result.rows });
+    const conditions = [];
+    const params = [];
+
+    const folder = req.query.folder ? String(req.query.folder).trim() : "";
+    if (folder) {
+      params.push(folder);
+      conditions.push(`m.folder = $${params.length}`);
+    }
+
+    if (req.query.postId !== undefined && req.query.postId !== "") {
+      const postId = Number(req.query.postId);
+      if (Number.isInteger(postId)) {
+        params.push(postId);
+        conditions.push(`m.post_id = $${params.length}`);
+      }
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const [mediaRes, folderRes] = await Promise.all([
+      db.query(
+        `SELECT m.id, m.filename, m.original_name, m.mime_type, m.size_bytes, m.url,
+                m.folder, m.post_id, p.title AS post_title, p.slug AS post_slug, m.created_at
+         FROM media m
+         LEFT JOIN posts p ON p.id = m.post_id
+         ${where}
+         ORDER BY m.created_at DESC, m.id DESC`,
+        params
+      ),
+      db.query(
+        `SELECT m.folder,
+                COUNT(*)::int AS count,
+                MAX(m.post_id)::int AS post_id,
+                MAX(p.title) AS post_title,
+                MAX(p.slug) AS post_slug
+         FROM media m
+         LEFT JOIN posts p ON p.id = m.post_id
+         GROUP BY m.folder
+         ORDER BY
+           CASE m.folder WHEN 'common' THEN 0 WHEN '_drafts' THEN 1 ELSE 2 END,
+           m.folder ASC`
+      ),
+    ]);
+
+    res.json({ media: mediaRes.rows, folders: folderRes.rows });
   } catch (err) {
     next(err);
   }
@@ -825,22 +904,61 @@ router.post("/media", requireScope("media:write"), (req, res, next) => {
     if (!req.file) {
       return res.status(400).json({ error: "请选择需要上传的图片文件" });
     }
+
+    const tmpPath = req.file.path;
+    let movedDestPath = null;
     try {
-      const url = `/uploads/${req.file.filename}`;
+      const { folder, postId } = await resolveUploadTarget(db, {
+        postId: req.query.postId ?? req.body?.postId,
+        postSlug: req.query.postSlug ?? req.query.slug ?? req.body?.postSlug ?? req.body?.slug,
+        folder: req.query.folder ?? req.body?.folder,
+        forDraft: req.query.forDraft ?? req.query.draft ?? req.body?.forDraft ?? req.body?.draft,
+      });
+
+      const storedFilename = path.posix.join(folder, req.file.filename);
+      const destPath = safeResolveUploadPath(storedFilename);
+      moveFileSyncCrossDevice(tmpPath, destPath);
+      movedDestPath = destPath;
+
+      const url = buildMediaUrl(folder, req.file.filename);
       const inserted = await db.query(
-        `INSERT INTO media (filename, original_name, mime_type, size_bytes, url)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        `INSERT INTO media (filename, original_name, mime_type, size_bytes, url, folder, post_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
         [
-          req.file.filename,
+          storedFilename,
           req.file.originalname,
           req.file.mimetype,
           req.file.size,
           url,
+          folder,
+          postId,
         ]
       );
-      res.status(201).json({ file: inserted.rows[0] });
-    } catch (dbErr) {
-      next(dbErr);
+
+      const fetched = await db.query(
+        `SELECT m.id, m.filename, m.original_name, m.mime_type, m.size_bytes, m.url,
+                m.folder, m.post_id, p.title AS post_title, p.slug AS post_slug, m.created_at
+         FROM media m
+         LEFT JOIN posts p ON p.id = m.post_id
+         WHERE m.id = $1`,
+        [inserted.rows[0].id]
+      );
+      res.status(201).json({ file: fetched.rows[0] });
+    } catch (procErr) {
+      try {
+        if (movedDestPath && fs.existsSync(movedDestPath)) {
+          fs.unlinkSync(movedDestPath);
+          cleanupEmptyUploadDir(path.dirname(movedDestPath));
+        } else if (tmpPath && fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        /* ignore cleanup error */
+      }
+      if (procErr.status) {
+        return res.status(procErr.status).json({ error: procErr.message });
+      }
+      next(procErr);
     }
   });
 });
@@ -856,9 +974,10 @@ router.delete("/media/:id", requireScope("media:delete"), async (req, res, next)
     );
     if (!deleted.rows[0]) return res.status(404).json({ error: "图片不存在" });
 
-    const filePath = path.join(config.uploadDir, deleted.rows[0].filename);
+    const filePath = safeResolveUploadPath(deleted.rows[0].filename);
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
+      cleanupEmptyUploadDir(path.dirname(filePath));
     }
     res.json({ ok: true });
   } catch (err) {

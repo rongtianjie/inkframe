@@ -497,6 +497,58 @@ th {
   gap: 6px;
 }
 
+.media-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.media-folder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--a-line);
+  background: var(--a-surface);
+  font-size: 12.5px;
+  color: var(--a-ink);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.media-folder-pill:hover {
+  border-color: var(--a-ink);
+}
+
+.media-folder-pill.is-active {
+  background: var(--a-accent);
+  border-color: var(--a-accent);
+  color: #fff;
+}
+
+.media-folder-tag {
+  display: inline-block;
+  font-family: var(--a-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f0ece4;
+  color: var(--a-ink);
+  margin-bottom: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-target-hint {
+  font-family: var(--a-mono);
+  font-size: 12px;
+  color: var(--a-muted);
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

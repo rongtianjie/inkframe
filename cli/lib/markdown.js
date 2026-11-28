@@ -184,7 +184,29 @@ function isLocalImageRef(target) {
   return true;
 }
 
-async function resolveAndUploadLocalImage(target, baseDir, client, cache = new Map()) {
+function hasLocalImageRefs(markdown, coverImage) {
+  const coverRef = String(coverImage || "").trim().replace(/^<|>$/g, "");
+  if (isLocalImageRef(coverRef)) return true;
+
+  const segments = String(markdown || "").split(/(```[\s\S]*?```)/g);
+  const mdImgRegex = /!\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)/g;
+  for (let i = 0; i < segments.length; i += 2) {
+    let m;
+    while ((m = mdImgRegex.exec(segments[i])) !== null) {
+      if (isLocalImageRef(m[2])) return true;
+    }
+    mdImgRegex.lastIndex = 0;
+  }
+  return false;
+}
+
+async function resolveAndUploadLocalImage(
+  target,
+  baseDir,
+  client,
+  cache = new Map(),
+  uploadOptions = {}
+) {
   const cleaned = String(target || "").trim().replace(/^<|>$/g, "");
   if (!isLocalImageRef(cleaned)) {
     return { url: cleaned, uploaded: false };
@@ -202,12 +224,18 @@ async function resolveAndUploadLocalImage(target, baseDir, client, cache = new M
     return { url: cache.get(candidatePath), uploaded: false, cached: true };
   }
 
-  const uploadedFile = await client.uploadMediaFile(candidatePath);
+  const uploadedFile = await client.uploadMediaFile(candidatePath, uploadOptions);
   cache.set(candidatePath, uploadedFile.url);
   return { url: uploadedFile.url, uploaded: true, file: uploadedFile };
 }
 
-async function processMarkdownLocalImages(markdown, baseDir, client, cache = new Map()) {
+async function processMarkdownLocalImages(
+  markdown,
+  baseDir,
+  client,
+  cache = new Map(),
+  uploadOptions = {}
+) {
   const src = String(markdown || "");
   // Split around fenced code blocks so code examples aren't rewritten
   const segments = src.split(/(```[\s\S]*?```)/g);
@@ -228,7 +256,13 @@ async function processMarkdownLocalImages(markdown, baseDir, client, cache = new
     }
 
     for (const item of matches) {
-      const res = await resolveAndUploadLocalImage(item.target, baseDir, client, cache);
+      const res = await resolveAndUploadLocalImage(
+        item.target,
+        baseDir,
+        client,
+        cache,
+        uploadOptions
+      );
       if (res.uploaded && res.file) {
         uploadedFiles.push({ localPath: item.target, url: res.url });
       }
@@ -267,6 +301,7 @@ module.exports = {
   parseFrontmatter,
   serializePostToMarkdown,
   isLocalImageRef,
+  hasLocalImageRefs,
   resolveAndUploadLocalImage,
   processMarkdownLocalImages,
   extractTitleFromMarkdown,

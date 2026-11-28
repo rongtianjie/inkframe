@@ -72,8 +72,9 @@ function printHelp() {
   template <id> [--preview]                     切换模板或生成预览链接（模板 ID 可通过 settings 查看）
   backup --out <snapshot.json>                  导出站点配置快照
   restore <snapshot.json>                       从快照恢复站点配置
-  media                                         列出远端媒体图片
-  upload <image-file>                           上传本地图片到媒体库
+  media [--folder <dir>] [--post-id <ID>]       列出远端媒体图片与目录
+  upload <image-file> [--post-id <ID> | --post-slug <SLUG> | --folder <dir>]
+                                                上传本地图片（按文章目录或 common 目录存放）
 `);
 }
 
@@ -231,12 +232,23 @@ async function run() {
       );
       return;
     case "media":
-      printJson(await executeOperation(client, "list_media"));
+      printJson(
+        await executeOperation(client, "list_media", {
+          folder: typeof flags.folder === "string" ? flags.folder : undefined,
+          postId: flags["post-id"] || flags.postId ? Number(flags["post-id"] || flags.postId) : undefined,
+        })
+      );
       return;
     case "upload":
       printJson(
         await executeOperation(client, "upload_media", {
           filePath: positional[1] || flags.file,
+          postId: flags["post-id"] || flags.postId ? Number(flags["post-id"] || flags.postId) : undefined,
+          postSlug:
+            typeof (flags["post-slug"] || flags.postSlug) === "string"
+              ? flags["post-slug"] || flags.postSlug
+              : undefined,
+          folder: typeof flags.folder === "string" ? flags.folder : undefined,
         })
       );
       return;

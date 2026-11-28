@@ -16,7 +16,7 @@ description: Manage a remote Field Notes personal blog instance via its MCP serv
 ## 2. 文档编写、导入与发布规范
 - **默认先存草稿**：调用 `create_post` 或 `push_markdown` 时默认保持 `status: "draft"`，并把返回的 `links.previewUrl`（带免登签名 `?preview_token=...`）发给用户预览；仅当用户明确要求立即发布时才直接发布或调用 `publish_post`。
 - **增量修改防覆盖**：修改已有文章时先调用 `get_post` 读取最新正文和 `updatedAt`，再用 `update_post`（传入 `expectedUpdatedAt`）只提交需要变更的字段，避免覆盖用户刚在网页后台所做的改动。
-- **本地 Markdown 与插图**：当用户提供本地 `.md` 文件和本地图片时，优先使用 `push_markdown`，它会自动解析 Frontmatter 并将封面与文内本地图片上传为 `/uploads/...` 链接。
+- **本地 Markdown 与插图**：当用户提供本地 `.md` 文件和本地图片时，优先使用 `push_markdown`，它会自动解析 Frontmatter 并将封面与文内本地图片上传到文章专属目录 `/uploads/<post-slug>/...` 并替换链接；若单独调用 `upload_media` 为某篇文章传图，请尽量传入 `postId` 或 `postSlug`（未指定文章的通用图片会存入 `/uploads/common/`）。
 - **完整手记字段**：对于游记或手记风格站点（尤其是 `editorial` 模板），写新文章时主动补齐 `deck`（导语）、`excerpt`（摘要）、`place`、`placeChar`、`tags` 与可选的 `notes` 侧栏条目，使前台卡片展示完整美观。
 
 ## 3. 主页、作者信息与模板调整

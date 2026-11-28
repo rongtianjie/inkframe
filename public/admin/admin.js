@@ -101,6 +101,9 @@
     posts: [],
     categories: [],
     media: [],
+    mediaFolders: [],
+    mediaFolderFilter: "__all__",
+    mediaUploadTarget: "common",
     tokens: [],
     tokenPresets: {},
     allScopes: [],
@@ -122,6 +125,7 @@
     state.categories = catsRes.categories || [];
     state.settingsData = settingsRes;
     state.media = mediaRes.media || [];
+    state.mediaFolders = mediaRes.folders || [];
     state.tokens = tokensRes.tokens || [];
     state.tokenPresets = tokensRes.presets || {};
     state.allScopes = tokensRes.allScopes || [];
@@ -767,6 +771,26 @@
       requestAnimationFrame(() => followCaretInPreview());
     }
 
+    function slugifyInput(str) {
+      return String(str || "")
+        .toLowerCase()
+        .trim()
+        .replace(/[^\w\u4e00-\u9fff-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    }
+
+    function getEditorUploadContext() {
+      if (p.id) {
+        return { postId: p.id, postSlug: p.slug || "", forDraft: false };
+      }
+      const slugInput = document.getElementById("post-slug")?.value.trim() || "";
+      const titleInput = document.getElementById("post-title")?.value.trim() || "";
+      return {
+        postSlug: slugifyInput(slugInput || titleInput),
+        forDraft: true,
+      };
+    }
+
     main.querySelectorAll("[data-fmt]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const fmt = btn.dataset.fmt;
@@ -783,7 +807,7 @@
               );
               p.contentMd = htmlToMd(wysiwygArea.innerHTML);
             }
-          });
+          }, getEditorUploadContext());
           return;
         }
 
@@ -832,7 +856,7 @@
         if (!document.getElementById("post-cover-alt").value && alt) {
           document.getElementById("post-cover-alt").value = alt;
         }
-      });
+      }, getEditorUploadContext());
     });
 
     document.getElementById("back-posts-btn").addEventListener("click", () => {
@@ -1052,9 +1076,12 @@
     });
 
     document.getElementById("pick-avatar-btn").addEventListener("click", () => {
-      openMediaPicker((url) => {
-        document.getElementById("a-avatar").value = url;
-      });
+      openMediaPicker(
+        (url) => {
+          document.getElementById("a-avatar").value = url;
+        },
+        { folder: "common" }
+      );
     });
 
     document.getElementById("save-home-btn").addEventListener("click", async () => {
@@ -1323,32 +1350,129 @@
 
   /* ===================== 6. Media Library ===================== */
 
-  async function uploadImageFile(file) {
+  function describeMediaFolder(folder, postTitle) {
+    if (folder === "common") return "common · 通用";
+    if (folder === "_drafts") return "_drafts · 待归档";
+    return postTitle ? `${folder} · ${postTitle}` : folder;
+  }
+
+  function describeUploadTargetPath(ctx = {}) {
+    if (ctx.postId) {
+      return `/uploads/${ctx.postSlug || `post-${ctx.postId}`}/`;
+    }
+    if (ctx.forDraft) {
+      return `/uploads/${ctx.postSlug || "_drafts"}/`;
+    }
+    if (ctx.postSlug) {
+      return `/uploads/${ctx.postSlug}/`;
+    }
+    return `/uploads/${ctx.folder || "common"}/`;
+  }
+
+  async function uploadImageFile(file, uploadContext = {}) {
     const fd = new FormData();
+    const qs = new URLSearchParams();
+    if (uploadContext.postId) {
+      qs.set("postId", String(uploadContext.postId));
+      fd.append("postId", String(uploadContext.postId));
+    } else if (uploadContext.postSlug) {
+      qs.set("postSlug", String(uploadContext.postSlug));
+      fd.append("postSlug", String(uploadContext.postSlug));
+    } else if (uploadContext.folder) {
+      qs.set("folder", String(uploadContext.folder));
+      fd.append("folder", String(uploadContext.folder));
+    }
+    if (uploadContext.forDraft) {
+      qs.set("forDraft", "true");
+      fd.append("forDraft", "true");
+    }
     fd.append("file", file);
-    const res = await api("/api/admin/media", { method: "POST", body: fd });
+    const query = qs.toString();
+    const res = await api(`/api/admin/media${query ? `?${query}` : ""}`, {
+      method: "POST",
+      body: fd,
+    });
     await loadAllAdminData();
     return res.file;
   }
 
   function renderMediaTab(main) {
+    const folderMap = new Map();
+    for (const f of state.mediaFolders || []) {
+      folderMap.set(f.folder, f);
+    }
+    for (const m of state.media) {
+      const f = m.folder || "common";
+      if (!folderMap.has(f)) {
+        folderMap.set(f, {
+          folder: f,
+          count: 0,
+          post_id: m.post_id || null,
+          post_title: m.post_title || null,
+        });
+      }
+      if (!state.mediaFolders?.length) {
+        folderMap.get(f).count += 1;
+      }
+    }
+
+    const folderList = Array.from(folderMap.values());
+    if (
+      state.mediaFolderFilter !== "__all__" &&
+      !folderMap.has(state.mediaFolderFilter)
+    ) {
+      state.mediaFolderFilter = "__all__";
+    }
+
+    const filteredMedia =
+      state.mediaFolderFilter === "__all__"
+        ? state.media
+        : state.media.filter((m) => (m.folder || "common") === state.mediaFolderFilter);
+
     main.innerHTML = `
       <div class="page-header">
         <h1>媒体图片库（${state.media.length}）</h1>
-        <label class="btn btn-primary" style="cursor:pointer;">
-          + 上传图片
-          <input type="file" id="media-upload-input" accept="image/*" hidden>
-        </label>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <select class="select" id="media-upload-target" style="width:auto;min-width:210px;" title="选择上传保存的目标目录">
+            <option value="common"${state.mediaUploadTarget === "common" ? " selected" : ""}>上传到：通用目录 (/uploads/common/)</option>
+            ${state.posts
+              .map((post) => {
+                const val = `post:${post.id}`;
+                return `<option value="${val}"${state.mediaUploadTarget === val ? " selected" : ""}>上传到文章：${esc(post.slug)}（${esc(post.title.slice(0, 16))}）</option>`;
+              })
+              .join("")}
+          </select>
+          <label class="btn btn-primary" style="cursor:pointer;">
+            + 上传图片
+            <input type="file" id="media-upload-input" accept="image/*" hidden>
+          </label>
+        </div>
       </div>
+
+      <div class="media-filter-bar">
+        <button class="media-folder-pill${state.mediaFolderFilter === "__all__" ? " is-active" : ""}" data-folder-filter="__all__" type="button">
+          全部目录 (${state.media.length})
+        </button>
+        ${folderList
+          .map(
+            (f) => `
+          <button class="media-folder-pill${state.mediaFolderFilter === f.folder ? " is-active" : ""}" data-folder-filter="${esc(f.folder)}" type="button" title="${esc(describeMediaFolder(f.folder, f.post_title))}">
+            📁 ${esc(describeMediaFolder(f.folder, f.post_title))} (${f.count})
+          </button>`
+          )
+          .join("")}
+      </div>
+
       <div class="media-grid">
         ${
-          state.media.length
-            ? state.media
+          filteredMedia.length
+            ? filteredMedia
                 .map(
                   (m) => `
               <div class="media-item">
                 <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
                 <div class="media-meta">
+                  <div class="media-folder-tag" title="${esc(describeMediaFolder(m.folder || "common", m.post_title))}">📁 ${esc(m.folder || "common")}${m.post_title ? ` · ${esc(m.post_title)}` : ""}</div>
                   <div class="media-name" title="${esc(m.original_name)}">${esc(m.original_name)}</div>
                   <div style="color:var(--a-muted);margin-bottom:8px;">${Math.round(m.size_bytes / 1024)} KB</div>
                   <div class="media-btns">
@@ -1359,18 +1483,34 @@
               </div>`
                 )
                 .join("")
-            : `<p style="color:var(--a-muted);">尚未上传任何图片，点击右上角「上传图片」添加。</p>`
+            : `<p style="color:var(--a-muted);">${state.media.length ? "当前目录下暂无图片。" : "尚未上传任何图片，点击右上角「上传图片」添加。"}</p>`
         }
       </div>
     `;
+
+    document.getElementById("media-upload-target").addEventListener("change", (e) => {
+      state.mediaUploadTarget = e.target.value;
+    });
+
+    main.querySelectorAll("[data-folder-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.mediaFolderFilter = btn.dataset.folderFilter;
+        renderApp();
+      });
+    });
 
     document.getElementById("media-upload-input").addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
       try {
-        await uploadImageFile(file);
+        const target = state.mediaUploadTarget;
+        const uploadCtx = target.startsWith("post:")
+          ? { postId: Number(target.slice(5)) }
+          : { folder: "common" };
+        const uploaded = await uploadImageFile(file, uploadCtx);
+        state.mediaFolderFilter = uploaded.folder || "__all__";
         renderApp();
-        toast("图片上传成功");
+        toast(`图片已上传到 /uploads/${uploaded.folder}/`);
       } catch (err) {
         toast(err.message);
       }
@@ -1395,14 +1535,41 @@
     });
   }
 
-  function openMediaPicker(onPick) {
+  function openMediaPicker(onPick, uploadContext = {}) {
     const modalRoot = document.getElementById("modal-root");
+    const hasPostScope = Boolean(uploadContext.postId || uploadContext.postSlug);
+    const matchingPostMedia = state.media.filter((m) => {
+      if (uploadContext.postId) return Number(m.post_id) === Number(uploadContext.postId);
+      if (uploadContext.postSlug) return m.folder === uploadContext.postSlug;
+      return false;
+    });
+    let pickerScope = hasPostScope && matchingPostMedia.length > 0 ? "post" : "all";
+    const targetPathHint = describeUploadTargetPath(uploadContext);
+
+    function getScopedList() {
+      if (pickerScope === "post") {
+        return state.media.filter((m) => {
+          if (uploadContext.postId) return Number(m.post_id) === Number(uploadContext.postId);
+          if (uploadContext.postSlug) return m.folder === uploadContext.postSlug;
+          return false;
+        });
+      }
+      if (pickerScope === "common") {
+        return state.media.filter((m) => (m.folder || "common") === "common");
+      }
+      return state.media;
+    }
+
     function draw() {
+      const items = getScopedList();
       modalRoot.innerHTML = `
         <div class="modal-backdrop" id="media-picker-modal">
           <div class="modal-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-              <strong>选择或上传图片</strong>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+              <div>
+                <strong>选择或上传图片</strong>
+                <div class="media-target-hint">新上传将存至：${esc(targetPathHint)}${uploadContext.forDraft ? "（保存文章后自动归档）" : ""}</div>
+              </div>
               <div style="display:flex;gap:8px;">
                 <label class="btn btn-primary btn-sm" style="cursor:pointer;">
                   + 上传新图片
@@ -1411,22 +1578,32 @@
                 <button class="btn btn-sm" id="close-picker" type="button">关闭</button>
               </div>
             </div>
+            <div class="media-filter-bar" style="margin-bottom:14px;">
+              ${
+                hasPostScope
+                  ? `<button class="media-folder-pill${pickerScope === "post" ? " is-active" : ""}" data-picker-scope="post" type="button">当前文章 (${matchingPostMedia.length})</button>`
+                  : ""
+              }
+              <button class="media-folder-pill${pickerScope === "common" ? " is-active" : ""}" data-picker-scope="common" type="button">通用目录 common</button>
+              <button class="media-folder-pill${pickerScope === "all" ? " is-active" : ""}" data-picker-scope="all" type="button">全部图片 (${state.media.length})</button>
+            </div>
             <div class="media-grid">
               ${
-                state.media.length
-                  ? state.media
+                items.length
+                  ? items
                       .map(
                         (m) => `
                     <div class="media-item" style="cursor:pointer;" data-pick-url="${esc(m.url)}" data-pick-alt="${esc(m.original_name)}">
                       <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
                       <div class="media-meta">
+                        <div class="media-folder-tag">📁 ${esc(m.folder || "common")}</div>
                         <div class="media-name">${esc(m.original_name)}</div>
                         <span style="color:var(--a-accent);font-weight:600;">点击选用</span>
                       </div>
                     </div>`
                       )
                       .join("")
-                  : `<p style="color:var(--a-muted);">媒体库暂无图片，请点击右上角「上传新图片」。</p>`
+                  : `<p style="color:var(--a-muted);">当前视图暂无图片，可切换筛选或点击右上角「上传新图片」。</p>`
               }
             </div>
           </div>
@@ -1438,14 +1615,21 @@
         if (e.target.id === "media-picker-modal") modalRoot.innerHTML = "";
       };
 
+      modalRoot.querySelectorAll("[data-picker-scope]").forEach((btn) => {
+        btn.onclick = () => {
+          pickerScope = btn.dataset.pickerScope;
+          draw();
+        };
+      });
+
       document.getElementById("picker-upload").onchange = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          const uploaded = await uploadImageFile(file);
+          const uploaded = await uploadImageFile(file, uploadContext);
           modalRoot.innerHTML = "";
           onPick(uploaded.url, uploaded.original_name);
-          toast("已上传并选用图片");
+          toast(`已上传至 /uploads/${uploaded.folder}/ 并选用`);
         } catch (err) {
           toast(err.message);
         }
