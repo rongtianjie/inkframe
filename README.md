@@ -77,6 +77,12 @@ docker compose up -d --build
 
 > 两种方式共用同一 Compose 项目与数据卷（`pgdata`、`uploads`），可在源码构建与 Docker Hub 镜像部署之间切换而不会丢失数据。
 
+**从旧版（root 运行）镜像升级**：`v1.0.0` 起容器以非 root 用户（`node`，uid 1000）运行。若沿用旧上传卷并出现图片上传权限错误（`EACCES`），执行一次属主修正即可（Docker Hub 部署时同样适用，只需追加 `-f docker-compose.hub.yml`）：
+
+```bash
+docker compose exec -u root app chown -R node:node /app/uploads
+```
+
 ## 常用运维命令
 
 以下命令以源码构建方式为例；从 Docker Hub 部署时请统一追加 `-f docker-compose.hub.yml`（例如 `docker compose -f docker-compose.hub.yml ps`）。
