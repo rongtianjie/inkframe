@@ -69,8 +69,7 @@ function printHelp() {
   categories                                    列出所有分类
   about                                         查看当前作者信息
   settings                                      查看当前主页与模板配置
-  template <editorial|minimal|gallery> [--preview]
-                                                切换模板或生成预览链接
+  template <id> [--preview]                     切换模板或生成预览链接（模板 ID 可通过 settings 查看）
   backup --out <snapshot.json>                  导出站点配置快照
   restore <snapshot.json>                       从快照恢复站点配置
   media                                         列出远端媒体图片
@@ -208,7 +207,7 @@ async function run() {
       return;
     case "template": {
       const tpl = positional[1] || flags.template;
-      if (!tpl) throw new Error("请指定模板名称: editorial | minimal | gallery");
+      if (!tpl) throw new Error("请指定模板 ID（可通过 settings 或 overview 命令查看可用模板）");
       printJson(
         await executeOperation(client, "switch_template", {
           template: tpl,

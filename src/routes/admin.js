@@ -15,8 +15,11 @@ const {
 } = require("../middleware/auth");
 const { estimateReadTime, slugify, splitFeaturedTitle } = require("../utils/markdown");
 const {
-  TEMPLATES,
-  TEMPLATE_IDS,
+  discoverTemplates,
+  isValidTemplate,
+  resolveTemplateId,
+} = require("../utils/templates");
+const {
   deepMergeSettings,
   mergeSettingsPatch,
   serializePost,
@@ -656,15 +659,14 @@ router.delete("/categories/:id", requireScope("categories:delete"), async (req, 
 
 router.get("/settings", requireAnyScope("site:read", "profile:read"), async (req, res, next) => {
   try {
+    const templates = discoverTemplates();
     const result = await db.query(
       "SELECT active_template, settings, updated_at FROM site_settings WHERE id = 1"
     );
     const row = result.rows[0] || { active_template: "editorial", settings: {}, updated_at: null };
     res.json({
-      activeTemplate: TEMPLATE_IDS.has(row.active_template)
-        ? row.active_template
-        : "editorial",
-      templates: TEMPLATES,
+      activeTemplate: resolveTemplateId(row.active_template, templates),
+      templates,
       settings: deepMergeSettings(DEFAULT_SETTINGS, row.settings),
       updatedAt: row.updated_at,
     });
@@ -675,6 +677,7 @@ router.get("/settings", requireAnyScope("site:read", "profile:read"), async (req
 
 router.put("/settings", requireScope("site:write"), async (req, res, next) => {
   try {
+    const templates = discoverTemplates();
     const currentRes = await db.query(
       "SELECT active_template, settings FROM site_settings WHERE id = 1"
     );
@@ -686,7 +689,7 @@ router.put("/settings", requireScope("site:write"), async (req, res, next) => {
     const nextTemplate = req.body?.activeTemplate
       ? String(req.body.activeTemplate)
       : current.active_template;
-    if (!TEMPLATE_IDS.has(nextTemplate)) {
+    if (!isValidTemplate(nextTemplate, templates)) {
       return res.status(400).json({ error: "不支持的模板类型" });
     }
 
@@ -707,7 +710,7 @@ router.put("/settings", requireScope("site:write"), async (req, res, next) => {
 
     res.json({
       activeTemplate: nextTemplate,
-      templates: TEMPLATES,
+      templates,
       settings: nextSettings,
       updatedAt: saved.rows[0].updated_at,
     });
@@ -743,6 +746,7 @@ router.patch("/settings", async (req, res, next) => {
       });
     }
 
+    const templates = discoverTemplates();
     const currentRes = await db.query(
       "SELECT active_template, settings FROM site_settings WHERE id = 1"
     );
@@ -751,13 +755,11 @@ router.patch("/settings", async (req, res, next) => {
       settings: DEFAULT_SETTINGS,
     };
 
-    const previousTemplate = TEMPLATE_IDS.has(current.active_template)
-      ? current.active_template
-      : "editorial";
+    const previousTemplate = resolveTemplateId(current.active_template, templates);
     const nextTemplate = body.activeTemplate
       ? String(body.activeTemplate)
       : previousTemplate;
-    if (!TEMPLATE_IDS.has(nextTemplate)) {
+    if (!isValidTemplate(nextTemplate, templates)) {
       return res.status(400).json({ error: "不支持的模板类型" });
     }
 
@@ -777,7 +779,7 @@ router.patch("/settings", async (req, res, next) => {
     res.json({
       previousTemplate,
       activeTemplate: nextTemplate,
-      templates: TEMPLATES,
+      templates,
       settings: nextSettings,
       updatedAt: saved.rows[0].updated_at,
     });
@@ -791,7 +793,7 @@ router.post(
   requireAnyScope("site:read", "profile:read"),
   (req, res) => {
     const template = String(req.body?.template || "").trim();
-    if (!TEMPLATE_IDS.has(template)) {
+    if (!isValidTemplate(template)) {
       return res.status(400).json({ error: "不支持的模板类型" });
     }
     const token = createPreviewToken({ template });

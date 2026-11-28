@@ -1,0 +1,9 @@
+{
+  "id": "minimal",
+  "name": "极简文字排版风",
+  "englishName": "Mono Minimal",
+  "description": "克制留白与高可读性单栏阅读流，适合日常随笔、技术笔记与长文写作。",
+  "accent": "#1f2937",
+  "bg": "#ffffff",
+  "order": 20
+}

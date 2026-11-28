@@ -3,37 +3,13 @@ const db = require("../db/pool");
 const { DEFAULT_SETTINGS } = require("../db/seed");
 const { resolveSessionUser, verifyPreviewToken } = require("../middleware/auth");
 const { splitFeaturedTitle } = require("../utils/markdown");
+const {
+  discoverTemplates,
+  isValidTemplate,
+  resolveTemplateId,
+} = require("../utils/templates");
 
 const router = express.Router();
-
-const TEMPLATES = [
-  {
-    id: "editorial",
-    name: "杂志手记风",
-    englishName: "Field Notes Editorial",
-    description: "暖米纸张质感、衬线排版与杂志双栏结构，完整保留初始手记模板美学。",
-    accent: "#9c5a2b",
-    bg: "#f6f1e7",
-  },
-  {
-    id: "minimal",
-    name: "极简文字排版风",
-    englishName: "Mono Minimal",
-    description: "克制留白与高可读性单栏阅读流，适合日常随笔、技术笔记与长文写作。",
-    accent: "#1f2937",
-    bg: "#ffffff",
-  },
-  {
-    id: "gallery",
-    name: "视觉画廊卡片风",
-    englishName: "Visual Gallery",
-    description: "大画幅影像卡片与画册级陈列节奏，适合摄影旅记与图文故事集。",
-    accent: "#2d5a4c",
-    bg: "#f4f3ef",
-  },
-];
-
-const TEMPLATE_IDS = new Set(TEMPLATES.map((t) => t.id));
 
 function deepMergeSettings(defaults, stored) {
   const base = JSON.parse(JSON.stringify(defaults));
@@ -108,16 +84,15 @@ async function getSiteData({
   previewPostSlug = null,
   previewTemplate = null,
 } = {}) {
+  const templates = discoverTemplates();
   const settingsRes = await db.query(
     "SELECT active_template, settings FROM site_settings WHERE id = 1"
   );
   const row = settingsRes.rows[0] || { active_template: "editorial", settings: {} };
   const activeTemplate =
-    previewTemplate && TEMPLATE_IDS.has(previewTemplate)
+    previewTemplate && isValidTemplate(previewTemplate, templates)
       ? previewTemplate
-      : TEMPLATE_IDS.has(row.active_template)
-      ? row.active_template
-      : "editorial";
+      : resolveTemplateId(row.active_template, templates);
 
   const settings = deepMergeSettings(DEFAULT_SETTINGS, row.settings);
 
@@ -161,7 +136,7 @@ async function getSiteData({
 
   return {
     activeTemplate,
-    templates: TEMPLATES,
+    templates,
     settings,
     categories: catsRes.rows,
     posts,
@@ -184,13 +159,14 @@ router.get("/site", async (req, res, next) => {
       ? verifyPreviewToken(String(req.query.preview_token))
       : null;
 
+    const templates = discoverTemplates();
     let previewTemplate = null;
-    if (requestedTpl && TEMPLATE_IDS.has(String(requestedTpl))) {
+    if (requestedTpl && isValidTemplate(String(requestedTpl), templates)) {
       const admin = await resolveSessionUser(req);
       if (admin || (previewPayload && previewPayload.template === String(requestedTpl))) {
         previewTemplate = String(requestedTpl);
       }
-    } else if (previewPayload?.template && TEMPLATE_IDS.has(String(previewPayload.template))) {
+    } else if (previewPayload?.template && isValidTemplate(String(previewPayload.template), templates)) {
       previewTemplate = String(previewPayload.template);
     }
 
@@ -237,8 +213,8 @@ router.get("/posts/:slug", async (req, res, next) => {
 
 module.exports = {
   router,
-  TEMPLATES,
-  TEMPLATE_IDS,
+  discoverTemplates,
+  isValidTemplate,
   deepMergeSettings,
   mergeSettingsPatch,
   getSiteData,

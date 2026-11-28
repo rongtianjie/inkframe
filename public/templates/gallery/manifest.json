@@ -1,0 +1,9 @@
+{
+  "id": "gallery",
+  "name": "视觉画廊卡片风",
+  "englishName": "Visual Gallery",
+  "description": "大画幅影像卡片与画册级陈列节奏，适合摄影旅记与图文故事集。",
+  "accent": "#2d5a4c",
+  "bg": "#f4f3ef",
+  "order": 30
+}

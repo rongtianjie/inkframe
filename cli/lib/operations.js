@@ -415,12 +415,15 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "switch_template",
-    description: "切换前台主题模板（editorial / minimal / gallery），或仅生成模板签名预览链接。",
+    description: "切换前台主题模板，或仅生成模板签名预览链接。可用模板 ID 可通过 get_site_overview 或 get_site_settings 的 templates 字段获取。",
     inputSchema: {
       type: "object",
       required: ["template"],
       properties: {
-        template: { type: "string", enum: ["editorial", "minimal", "gallery"] },
+        template: {
+          type: "string",
+          description: "目标模板 ID（匹配 public/templates/<id>，如 editorial、minimal、gallery 或新增模板）",
+        },
         previewOnly: {
           type: "boolean",
           description: "若为 true，不实际切换线上模板，仅返回免登预览 URL",
@@ -503,6 +506,7 @@ async function executeOperation(client, name, args = {}) {
         health,
         auth: whoami,
         activeTemplate: settings.activeTemplate,
+        templates: settings.templates || [],
         siteTitle: settings.settings?.site?.title,
         authorName: settings.settings?.about?.name,
         categories: categories.categories,

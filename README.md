@@ -4,11 +4,11 @@
 
 ## 功能特性
 
-- **多套可选前台模板**：
+- **多套可选前台模板（支持自动发现扩展）**：
   - `editorial`（杂志手记风）：保留初始「Field Notes · 在路上」暖纸衬线与杂志双栏风格
   - `minimal`（极简文字排版风）：高可读性单栏流与等宽元信息排版
   - `gallery`（视觉画廊卡片风）：大画幅影像展示与网格卡片陈列
-  - 支持在后台一键切换全局模板并实时预览
+  - 基于 `public/templates/*/manifest.json` 动态扫描注册，支持在后台一键切换、实时预览及免修改代码扩展新模板
 - **管理员后台（`/admin`）**：
   - 独立登录入口，基于 HttpOnly 签名 Cookie 鉴权，支持后台修改管理员用户名与密码
   - **API Token 管理**：支持签发与吊销可按角色预设（`read` / `editor` / `admin`）或细粒度勾选权限的 Personal Access Token
@@ -91,3 +91,18 @@ node cli/index.js whoami
 
 - 完整 MCP 工具列表、CLI 子命令（`push`、`pull`、`backup`、`restore` 等）与环境变量用法见 [cli/README.md](./cli/README.md)。
 - 配套 Agent 操作规范与最佳实践见 [cli/SKILL.md](./cli/SKILL.md)。
+
+## 新增与自定义前台模板
+
+前台主题模板统一存放在 `public/templates/<template-id>/`（`<template-id>` 仅含小写字母、数字和连字符，下划线开头目录会被忽略），每个模板包含以下 3 个文件：
+
+```text
+public/templates/<template-id>/
+├── manifest.json   # 模板元数据（id、name、englishName、description、accent、bg、order）
+├── template.css    # 模板样式
+└── template.js     # 模板渲染与交互逻辑（复用 window.BlogCore）
+```
+
+- **自动发现注册**：服务端会在每次请求时动态扫描 `public/templates/*/manifest.json`，文件齐全且校验通过后会自动出现在管理后台「主题模板」、`/api/site` 及 CLI/MCP 中，**无需改动服务端白名单或重启服务**。
+- **开发规范与 AI Agent 指引**：详细的 `BlogCore` API 契约、数据结构、必选/可选能力基线、Markdown 正文样式清单、最小代码骨架与自检清单请查阅 [public/templates/AGENTS.md](./public/templates/AGENTS.md)。
+- **本地检查与预览**：开发完成后可通过 `node --check public/templates/<id>/template.js && npm run check` 检查语法，并访问 `/?preview_template=<id>`（管理员登录态）或在后台「主题模板 -> 实时预览」中验证效果。

@@ -1,0 +1,9 @@
+{
+  "id": "editorial",
+  "name": "杂志手记风",
+  "englishName": "Field Notes Editorial",
+  "description": "暖米纸张质感、衬线排版与杂志双栏结构，完整保留初始手记模板美学。",
+  "accent": "#9c5a2b",
+  "bg": "#f6f1e7",
+  "order": 10
+}

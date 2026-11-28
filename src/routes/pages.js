@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const { resolveSessionUser, verifyPreviewToken } = require("../middleware/auth");
-const { getSiteData, TEMPLATE_IDS } = require("./public");
+const { getSiteData, discoverTemplates, isValidTemplate } = require("./public");
 
 const router = express.Router();
 
@@ -33,12 +33,13 @@ async function renderBlogShell(req, res, next) {
       admin = await resolveSessionUser(req);
     }
 
+    const templates = discoverTemplates();
     let previewTemplate = null;
-    if (requestedTpl && TEMPLATE_IDS.has(String(requestedTpl))) {
+    if (requestedTpl && isValidTemplate(String(requestedTpl), templates)) {
       if (admin || (previewPayload && previewPayload.template === String(requestedTpl))) {
         previewTemplate = String(requestedTpl);
       }
-    } else if (previewPayload?.template && TEMPLATE_IDS.has(String(previewPayload.template))) {
+    } else if (previewPayload?.template && isValidTemplate(String(previewPayload.template), templates)) {
       previewTemplate = String(previewPayload.template);
     }
 
