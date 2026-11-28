@@ -6,17 +6,26 @@ const multer = require("multer");
 const db = require("../db/pool");
 const config = require("../config");
 const { DEFAULT_SETTINGS } = require("../db/seed");
-const { requireAdmin } = require("../middleware/auth");
+const {
+  requireAdmin,
+  requireScope,
+  requireAnyScope,
+  hasScopes,
+  createPreviewToken,
+} = require("../middleware/auth");
 const { estimateReadTime, slugify, splitFeaturedTitle } = require("../utils/markdown");
 const {
   TEMPLATES,
   TEMPLATE_IDS,
   deepMergeSettings,
+  mergeSettingsPatch,
   serializePost,
 } = require("./public");
+const tokensRouter = require("./tokens");
 
 const router = express.Router();
 router.use(requireAdmin);
+router.use(tokensRouter);
 
 fs.mkdirSync(config.uploadDir, { recursive: true });
 
@@ -52,16 +61,86 @@ const upload = multer({
   },
 });
 
+function buildPostLinks(post) {
+  const encodedSlug = encodeURIComponent(post.slug);
+  const url = `/story/${encodedSlug}`;
+  const previewToken = createPreviewToken({ slug: post.slug });
+  return {
+    url,
+    previewUrl: `${url}?preview_token=${encodeURIComponent(previewToken)}`,
+  };
+}
+
+async function fetchSerializedPostById(id) {
+  const fetched = await db.query(
+    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+     FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1`,
+    [id]
+  );
+  if (!fetched.rows[0]) return null;
+  return serializePost(fetched.rows[0], 0);
+}
+
+function checkExpectedUpdatedAt(existingRow, expectedUpdatedAt) {
+  if (!expectedUpdatedAt) return null;
+  const expectedMs = new Date(expectedUpdatedAt).getTime();
+  const actualMs = new Date(existingRow.updated_at).getTime();
+  if (Number.isNaN(expectedMs) || expectedMs !== actualMs) {
+    return {
+      error: "文章已被其他端修改，请先重新获取最新内容后再保存",
+      currentUpdatedAt: existingRow.updated_at,
+    };
+  }
+  return null;
+}
+
 /* -------------------------- Posts CRUD -------------------------- */
 
-router.get("/posts", async (req, res, next) => {
+router.get("/posts", requireScope("posts:read"), async (req, res, next) => {
   try {
-    const result = await db.query(`
-      SELECT p.*, c.name AS category_name, c.slug AS category_slug
-      FROM posts p
-      LEFT JOIN categories c ON c.id = p.category_id
-      ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
-    `);
+    const conditions = [];
+    const params = [];
+
+    const status = req.query.status ? String(req.query.status).trim() : "";
+    if (status === "draft" || status === "published") {
+      params.push(status);
+      conditions.push(`p.status = $${params.length}`);
+    }
+
+    if (req.query.categoryId !== undefined && req.query.categoryId !== "") {
+      const catId = Number(req.query.categoryId);
+      if (Number.isInteger(catId)) {
+        params.push(catId);
+        conditions.push(`p.category_id = $${params.length}`);
+      }
+    }
+
+    const q = req.query.q ? String(req.query.q).trim() : "";
+    if (q) {
+      params.push(`%${q}%`);
+      const idx = params.length;
+      conditions.push(
+        `(p.title ILIKE $${idx} OR p.deck ILIKE $${idx} OR p.excerpt ILIKE $${idx} OR p.place ILIKE $${idx} OR p.keywords ILIKE $${idx} OR p.slug ILIKE $${idx})`
+      );
+    }
+
+    let limitClause = "";
+    if (req.query.limit !== undefined && req.query.limit !== "") {
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+      params.push(limit);
+      limitClause = `LIMIT $${params.length}`;
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const result = await db.query(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+       FROM posts p
+       LEFT JOIN categories c ON c.id = p.category_id
+       ${where}
+       ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
+       ${limitClause}`,
+      params
+    );
     res.json({
       posts: result.rows.map((r, i) => serializePost(r, i)),
     });
@@ -70,19 +149,48 @@ router.get("/posts", async (req, res, next) => {
   }
 });
 
-router.get("/posts/:id", async (req, res, next) => {
+router.get("/posts/by-slug/:slug", requireScope("posts:read"), async (req, res, next) => {
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const slug = decodeURIComponent(req.params.slug);
     const result = await db.query(
       `SELECT p.*, c.name AS category_name, c.slug AS category_slug
        FROM posts p
        LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.id = $1`,
-      [id]
+       WHERE p.slug = $1`,
+      [slug]
     );
     if (!result.rows[0]) return res.status(404).json({ error: "文章不存在" });
-    res.json({ post: serializePost(result.rows[0], 0) });
+    const post = serializePost(result.rows[0], 0);
+    res.json({ post, links: buildPostLinks(post) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/posts/:id", requireScope("posts:read"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const post = await fetchSerializedPostById(id);
+    if (!post) return res.status(404).json({ error: "文章不存在" });
+    res.json({ post, links: buildPostLinks(post) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/posts/:id/preview-link", requireScope("posts:read"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const post = await fetchSerializedPostById(id);
+    if (!post) return res.status(404).json({ error: "文章不存在" });
+    const links = buildPostLinks(post);
+    res.json({
+      slug: post.slug,
+      status: post.status,
+      ...links,
+    });
   } catch (err) {
     next(err);
   }
@@ -126,7 +234,7 @@ async function ensureUniqueSlug(desiredSlug, excludeId = null) {
   }
 }
 
-router.post("/posts", async (req, res, next) => {
+router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
   try {
     const b = req.body || {};
     const title = String(b.title || "").trim();
@@ -134,7 +242,9 @@ router.post("/posts", async (req, res, next) => {
 
     const slug = await ensureUniqueSlug(b.slug || title);
     const contentMd = String(b.contentMd ?? b.content_md ?? "");
-    const status = b.status === "draft" ? "draft" : "published";
+    const defaultStatus = req.admin.authType === "token" ? "draft" : "published";
+    const status =
+      b.status === "draft" ? "draft" : b.status === "published" ? "published" : defaultStatus;
     const isFeatured = Boolean(b.isFeatured ?? b.is_featured);
     const categoryId = b.categoryId ? Number(b.categoryId) : null;
     const featuredTitle = splitFeaturedTitle(title, b.featuredTitle);
@@ -186,122 +296,204 @@ router.post("/posts", async (req, res, next) => {
       ]
     );
 
-    const fetched = await db.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1`,
-      [inserted.rows[0].id]
-    );
-    res.status(201).json({ post: serializePost(fetched.rows[0], 0) });
+    const post = await fetchSerializedPostById(inserted.rows[0].id);
+    res.status(201).json({ post, links: buildPostLinks(post) });
   } catch (err) {
     next(err);
   }
 });
 
-router.put("/posts/:id", async (req, res, next) => {
+async function updatePostRecord(id, b, { isPatch = false } = {}) {
+  const existing = await db.query("SELECT * FROM posts WHERE id = $1", [id]);
+  const row = existing.rows[0];
+  if (!row) return { statusCode: 404, body: { error: "文章不存在" } };
+
+  const lockError = checkExpectedUpdatedAt(row, b.expectedUpdatedAt);
+  if (lockError) return { statusCode: 409, body: lockError };
+
+  const title =
+    b.title !== undefined ? String(b.title).trim() : String(row.title).trim();
+  if (!title) return { statusCode: 400, body: { error: "文章标题不能为空" } };
+
+  const slug =
+    b.slug !== undefined
+      ? await ensureUniqueSlug(b.slug || title, id)
+      : row.slug;
+  const contentMd =
+    b.contentMd !== undefined
+      ? String(b.contentMd)
+      : b.content_md !== undefined
+      ? String(b.content_md)
+      : row.content_md;
+
+  let status;
+  if (b.status === "draft" || b.status === "published") {
+    status = b.status;
+  } else {
+    status = isPatch ? row.status : "published";
+  }
+
+  const rawFeatured = b.isFeatured !== undefined ? b.isFeatured : b.is_featured;
+  const isFeatured = rawFeatured !== undefined ? Boolean(rawFeatured) : row.is_featured;
+
+  const categoryId =
+    b.categoryId === null || b.categoryId === ""
+      ? null
+      : b.categoryId !== undefined
+      ? Number(b.categoryId)
+      : row.category_id;
+
+  const featuredTitle =
+    b.featuredTitle !== undefined || b.title !== undefined
+      ? splitFeaturedTitle(
+          title,
+          b.featuredTitle !== undefined ? b.featuredTitle : row.featured_title
+        )
+      : row.featured_title;
+
+  const tags = b.tags !== undefined ? parseTags(b.tags) : row.tags;
+  const notes = b.notes !== undefined ? parseNotes(b.notes) : row.notes;
+  const readTime =
+    b.readTime !== undefined
+      ? String(b.readTime || "").trim() || estimateReadTime(contentMd)
+      : b.contentMd !== undefined || b.content_md !== undefined
+      ? estimateReadTime(contentMd)
+      : row.read_time;
+
+  const publishedAt = b.publishedAt
+    ? new Date(b.publishedAt)
+    : new Date(row.published_at);
+  const safePublishedAt = Number.isNaN(publishedAt.getTime())
+    ? new Date(row.published_at)
+    : publishedAt;
+
+  if (isFeatured) {
+    await db.query(
+      "UPDATE posts SET is_featured = FALSE WHERE is_featured = TRUE AND id <> $1",
+      [id]
+    );
+  }
+
+  const coverImage =
+    b.image !== undefined
+      ? String(b.image || "").trim()
+      : b.coverImage !== undefined
+      ? String(b.coverImage || "").trim()
+      : row.cover_image;
+  const coverAlt =
+    b.imageAlt !== undefined
+      ? String(b.imageAlt || "").trim()
+      : b.coverAlt !== undefined
+      ? String(b.coverAlt || "").trim()
+      : row.cover_alt;
+
+  await db.query(
+    `UPDATE posts SET
+      slug = $1,
+      title = $2,
+      featured_title = $3,
+      deck = $4,
+      excerpt = $5,
+      content_md = $6,
+      category_id = $7,
+      tags = $8,
+      place = $9,
+      place_char = $10,
+      coords = $11,
+      cover_image = $12,
+      cover_alt = $13,
+      hero_caption = $14,
+      notes = $15,
+      keywords = $16,
+      read_time = $17,
+      status = $18,
+      is_featured = $19,
+      published_at = $20,
+      updated_at = NOW()
+    WHERE id = $21`,
+    [
+      slug,
+      title,
+      JSON.stringify(featuredTitle),
+      String(b.deck ?? row.deck).trim(),
+      String(b.excerpt ?? row.excerpt).trim(),
+      contentMd,
+      categoryId,
+      JSON.stringify(tags),
+      String(b.place ?? row.place).trim(),
+      String(b.placeChar ?? row.place_char).trim(),
+      String(b.coords ?? row.coords).trim(),
+      coverImage,
+      coverAlt,
+      String(b.heroCaption ?? row.hero_caption).trim(),
+      JSON.stringify(notes),
+      String(b.keywords ?? row.keywords).trim(),
+      readTime,
+      status,
+      isFeatured,
+      safePublishedAt.toISOString(),
+      id,
+    ]
+  );
+
+  const post = await fetchSerializedPostById(id);
+  return { statusCode: 200, body: { post, links: buildPostLinks(post) } };
+}
+
+router.put("/posts/:id", requireScope("posts:write"), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
-
-    const existing = await db.query("SELECT * FROM posts WHERE id = $1", [id]);
-    if (!existing.rows[0]) return res.status(404).json({ error: "文章不存在" });
-
-    const b = req.body || {};
-    const title = String(b.title ?? existing.rows[0].title).trim();
-    if (!title) return res.status(400).json({ error: "文章标题不能为空" });
-
-    const slug = await ensureUniqueSlug(b.slug || existing.rows[0].slug, id);
-    const contentMd = String(b.contentMd ?? existing.rows[0].content_md);
-    const status = b.status === "draft" ? "draft" : "published";
-    const isFeatured =
-      b.isFeatured !== undefined ? Boolean(b.isFeatured) : existing.rows[0].is_featured;
-    const categoryId =
-      b.categoryId === null || b.categoryId === ""
-        ? null
-        : b.categoryId !== undefined
-        ? Number(b.categoryId)
-        : existing.rows[0].category_id;
-    const featuredTitle = splitFeaturedTitle(
-      title,
-      b.featuredTitle !== undefined ? b.featuredTitle : existing.rows[0].featured_title
-    );
-    const tags = b.tags !== undefined ? parseTags(b.tags) : existing.rows[0].tags;
-    const notes = b.notes !== undefined ? parseNotes(b.notes) : existing.rows[0].notes;
-    const readTime = String(b.readTime || "").trim() || estimateReadTime(contentMd);
-    const publishedAt = b.publishedAt
-      ? new Date(b.publishedAt)
-      : new Date(existing.rows[0].published_at);
-    const safePublishedAt = Number.isNaN(publishedAt.getTime())
-      ? new Date(existing.rows[0].published_at)
-      : publishedAt;
-
-    if (isFeatured) {
-      await db.query(
-        "UPDATE posts SET is_featured = FALSE WHERE is_featured = TRUE AND id <> $1",
-        [id]
-      );
-    }
-
-    await db.query(
-      `UPDATE posts SET
-        slug = $1,
-        title = $2,
-        featured_title = $3,
-        deck = $4,
-        excerpt = $5,
-        content_md = $6,
-        category_id = $7,
-        tags = $8,
-        place = $9,
-        place_char = $10,
-        coords = $11,
-        cover_image = $12,
-        cover_alt = $13,
-        hero_caption = $14,
-        notes = $15,
-        keywords = $16,
-        read_time = $17,
-        status = $18,
-        is_featured = $19,
-        published_at = $20,
-        updated_at = NOW()
-      WHERE id = $21`,
-      [
-        slug,
-        title,
-        JSON.stringify(featuredTitle),
-        String(b.deck ?? existing.rows[0].deck).trim(),
-        String(b.excerpt ?? existing.rows[0].excerpt).trim(),
-        contentMd,
-        categoryId,
-        JSON.stringify(tags),
-        String(b.place ?? existing.rows[0].place).trim(),
-        String(b.placeChar ?? existing.rows[0].place_char).trim(),
-        String(b.coords ?? existing.rows[0].coords).trim(),
-        String(b.image ?? b.coverImage ?? existing.rows[0].cover_image).trim(),
-        String(b.imageAlt ?? b.coverAlt ?? existing.rows[0].cover_alt).trim(),
-        String(b.heroCaption ?? existing.rows[0].hero_caption).trim(),
-        JSON.stringify(notes),
-        String(b.keywords ?? existing.rows[0].keywords).trim(),
-        readTime,
-        status,
-        isFeatured,
-        safePublishedAt.toISOString(),
-        id,
-      ]
-    );
-
-    const fetched = await db.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1`,
-      [id]
-    );
-    res.json({ post: serializePost(fetched.rows[0], 0) });
+    const result = await updatePostRecord(id, req.body || {}, { isPatch: false });
+    res.status(result.statusCode).json(result.body);
   } catch (err) {
     next(err);
   }
 });
 
-router.delete("/posts/:id", async (req, res, next) => {
+router.patch("/posts/:id", requireScope("posts:write"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const result = await updatePostRecord(id, req.body || {}, { isPatch: true });
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/posts/:id/publish", requireScope("posts:write"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const b = req.body || {};
+    const patch = { status: "published" };
+    if (b.publishedAt) patch.publishedAt = b.publishedAt;
+    else if (b.resetPublishedAt) patch.publishedAt = new Date().toISOString();
+    if (b.expectedUpdatedAt) patch.expectedUpdatedAt = b.expectedUpdatedAt;
+
+    const result = await updatePostRecord(id, patch, { isPatch: true });
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/posts/:id/unpublish", requireScope("posts:write"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const patch = { status: "draft" };
+    if (req.body?.expectedUpdatedAt) patch.expectedUpdatedAt = req.body.expectedUpdatedAt;
+
+    const result = await updatePostRecord(id, patch, { isPatch: true });
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/posts/:id", requireScope("posts:delete"), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
@@ -315,7 +507,7 @@ router.delete("/posts/:id", async (req, res, next) => {
 
 /* ----------------------- Categories CRUD ------------------------ */
 
-router.get("/categories", async (req, res, next) => {
+router.get("/categories", requireScope("categories:read"), async (req, res, next) => {
   try {
     const result = await db.query(`
       SELECT c.id, c.name, c.slug, c.sort_order, COUNT(p.id)::int AS post_count
@@ -330,7 +522,7 @@ router.get("/categories", async (req, res, next) => {
   }
 });
 
-router.post("/categories", async (req, res, next) => {
+router.post("/categories", requireScope("categories:write"), async (req, res, next) => {
   try {
     const name = String(req.body?.name || "").trim();
     if (!name) return res.status(400).json({ error: "分类名称不能为空" });
@@ -350,20 +542,33 @@ router.post("/categories", async (req, res, next) => {
   }
 });
 
-router.put("/categories/:id", async (req, res, next) => {
+router.put("/categories/:id", requireScope("categories:write"), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效分类 ID" });
-    const name = String(req.body?.name || "").trim();
+
+    const existing = await db.query("SELECT * FROM categories WHERE id = $1", [id]);
+    if (!existing.rows[0]) return res.status(404).json({ error: "分类不存在" });
+
+    const name =
+      req.body?.name !== undefined
+        ? String(req.body.name).trim()
+        : existing.rows[0].name;
     if (!name) return res.status(400).json({ error: "分类名称不能为空" });
-    const slug = slugify(req.body?.slug || name);
-    const sortOrder = Number(req.body?.sortOrder || 0);
+
+    const slug =
+      req.body?.slug !== undefined
+        ? slugify(req.body.slug || name)
+        : existing.rows[0].slug;
+    const sortOrder =
+      req.body?.sortOrder !== undefined
+        ? Number(req.body.sortOrder || 0)
+        : existing.rows[0].sort_order;
 
     const updated = await db.query(
       "UPDATE categories SET name = $1, slug = $2, sort_order = $3 WHERE id = $4 RETURNING *",
       [name, slug, sortOrder, id]
     );
-    if (!updated.rows[0]) return res.status(404).json({ error: "分类不存在" });
     res.json({ category: updated.rows[0] });
   } catch (err) {
     if (err.code === "23505") {
@@ -373,39 +578,102 @@ router.put("/categories/:id", async (req, res, next) => {
   }
 });
 
-router.delete("/categories/:id", async (req, res, next) => {
+router.delete("/categories/:id", requireScope("categories:delete"), async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效分类 ID" });
-    const result = await db.query("DELETE FROM categories WHERE id = $1 RETURNING id", [id]);
-    if (!result.rows[0]) return res.status(404).json({ error: "分类不存在" });
-    res.json({ ok: true });
+    if (!Number.isInteger(id)) {
+      client.release();
+      return res.status(400).json({ error: "无效分类 ID" });
+    }
+
+    const force = req.query.force === "true" || req.query.force === "1" || req.body?.force === true;
+    const rawReassign = req.query.reassignTo ?? req.body?.reassignTo;
+    const reassignTo =
+      rawReassign !== undefined && rawReassign !== null && rawReassign !== ""
+        ? Number(rawReassign)
+        : null;
+
+    if (reassignTo !== null && (!Number.isInteger(reassignTo) || reassignTo === id)) {
+      client.release();
+      return res.status(400).json({ error: "无效的目标迁移分类 ID" });
+    }
+
+    await client.query("BEGIN");
+
+    const catRes = await client.query("SELECT id, name FROM categories WHERE id = $1", [id]);
+    if (!catRes.rows[0]) {
+      await client.query("ROLLBACK");
+      client.release();
+      return res.status(404).json({ error: "分类不存在" });
+    }
+
+    const countRes = await client.query(
+      "SELECT COUNT(*)::int AS count FROM posts WHERE category_id = $1",
+      [id]
+    );
+    const postCount = countRes.rows[0].count;
+
+    if (postCount > 0 && !force && reassignTo === null) {
+      await client.query("ROLLBACK");
+      client.release();
+      return res.status(409).json({
+        error: `分类「${catRes.rows[0].name}」下仍有 ${postCount} 篇文章，请指定 reassignTo 迁移分类或传入 force=true 确认删除`,
+        postCount,
+      });
+    }
+
+    if (reassignTo !== null) {
+      const targetRes = await client.query("SELECT id FROM categories WHERE id = $1", [reassignTo]);
+      if (!targetRes.rows[0]) {
+        await client.query("ROLLBACK");
+        client.release();
+        return res.status(404).json({ error: "目标迁移分类不存在" });
+      }
+      await client.query("UPDATE posts SET category_id = $1 WHERE category_id = $2", [
+        reassignTo,
+        id,
+      ]);
+    }
+
+    await client.query("DELETE FROM categories WHERE id = $1", [id]);
+    await client.query("COMMIT");
+    client.release();
+
+    res.json({
+      ok: true,
+      affectedPosts: postCount,
+      reassignedTo: reassignTo,
+    });
   } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    client.release();
     next(err);
   }
 });
 
 /* -------------------- Site Settings & Template ------------------ */
 
-router.get("/settings", async (req, res, next) => {
+router.get("/settings", requireAnyScope("site:read", "profile:read"), async (req, res, next) => {
   try {
     const result = await db.query(
-      "SELECT active_template, settings FROM site_settings WHERE id = 1"
+      "SELECT active_template, settings, updated_at FROM site_settings WHERE id = 1"
     );
-    const row = result.rows[0] || { active_template: "editorial", settings: {} };
+    const row = result.rows[0] || { active_template: "editorial", settings: {}, updated_at: null };
     res.json({
       activeTemplate: TEMPLATE_IDS.has(row.active_template)
         ? row.active_template
         : "editorial",
       templates: TEMPLATES,
       settings: deepMergeSettings(DEFAULT_SETTINGS, row.settings),
+      updatedAt: row.updated_at,
     });
   } catch (err) {
     next(err);
   }
 });
 
-router.put("/settings", async (req, res, next) => {
+router.put("/settings", requireScope("site:write"), async (req, res, next) => {
   try {
     const currentRes = await db.query(
       "SELECT active_template, settings FROM site_settings WHERE id = 1"
@@ -426,13 +694,14 @@ router.put("/settings", async (req, res, next) => {
       ? deepMergeSettings(DEFAULT_SETTINGS, req.body.settings)
       : deepMergeSettings(DEFAULT_SETTINGS, current.settings);
 
-    await db.query(
+    const saved = await db.query(
       `INSERT INTO site_settings (id, active_template, settings, updated_at)
        VALUES (1, $1, $2, NOW())
        ON CONFLICT (id) DO UPDATE SET
          active_template = EXCLUDED.active_template,
          settings = EXCLUDED.settings,
-         updated_at = NOW()`,
+         updated_at = NOW()
+       RETURNING updated_at`,
       [nextTemplate, JSON.stringify(nextSettings)]
     );
 
@@ -440,15 +709,102 @@ router.put("/settings", async (req, res, next) => {
       activeTemplate: nextTemplate,
       templates: TEMPLATES,
       settings: nextSettings,
+      updatedAt: saved.rows[0].updated_at,
     });
   } catch (err) {
     next(err);
   }
 });
 
+router.patch("/settings", async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const patchSettings = body.settings && typeof body.settings === "object" ? body.settings : {};
+    const sectionKeys = Object.keys(patchSettings);
+    const touchesSite =
+      body.activeTemplate !== undefined ||
+      sectionKeys.some((k) => k !== "about");
+    const touchesProfile = sectionKeys.includes("about");
+
+    const missingScopes = [];
+    if (touchesSite && !hasScopes(req.admin, ["site:write"])) {
+      missingScopes.push("site:write");
+    }
+    if (touchesProfile && !hasScopes(req.admin, ["profile:write"])) {
+      missingScopes.push("profile:write");
+    }
+    if (!touchesSite && !touchesProfile && !hasScopes(req.admin, ["site:write", "profile:write"], "any")) {
+      missingScopes.push("site:write");
+    }
+    if (missingScopes.length > 0) {
+      return res.status(403).json({
+        error: `当前 API Token 缺少权限：${missingScopes.join(", ")}`,
+        requiredScopes: missingScopes,
+      });
+    }
+
+    const currentRes = await db.query(
+      "SELECT active_template, settings FROM site_settings WHERE id = 1"
+    );
+    const current = currentRes.rows[0] || {
+      active_template: "editorial",
+      settings: DEFAULT_SETTINGS,
+    };
+
+    const previousTemplate = TEMPLATE_IDS.has(current.active_template)
+      ? current.active_template
+      : "editorial";
+    const nextTemplate = body.activeTemplate
+      ? String(body.activeTemplate)
+      : previousTemplate;
+    if (!TEMPLATE_IDS.has(nextTemplate)) {
+      return res.status(400).json({ error: "不支持的模板类型" });
+    }
+
+    const nextSettings = mergeSettingsPatch(current.settings, patchSettings);
+
+    const saved = await db.query(
+      `INSERT INTO site_settings (id, active_template, settings, updated_at)
+       VALUES (1, $1, $2, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         active_template = EXCLUDED.active_template,
+         settings = EXCLUDED.settings,
+         updated_at = NOW()
+       RETURNING updated_at`,
+      [nextTemplate, JSON.stringify(nextSettings)]
+    );
+
+    res.json({
+      previousTemplate,
+      activeTemplate: nextTemplate,
+      templates: TEMPLATES,
+      settings: nextSettings,
+      updatedAt: saved.rows[0].updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/settings/preview-link",
+  requireAnyScope("site:read", "profile:read"),
+  (req, res) => {
+    const template = String(req.body?.template || "").trim();
+    if (!TEMPLATE_IDS.has(template)) {
+      return res.status(400).json({ error: "不支持的模板类型" });
+    }
+    const token = createPreviewToken({ template });
+    res.json({
+      template,
+      previewUrl: `/?preview_template=${encodeURIComponent(template)}&preview_token=${encodeURIComponent(token)}`,
+    });
+  }
+);
+
 /* -------------------------- Media Library ----------------------- */
 
-router.get("/media", async (req, res, next) => {
+router.get("/media", requireScope("media:read"), async (req, res, next) => {
   try {
     const result = await db.query(
       "SELECT id, filename, original_name, mime_type, size_bytes, url, created_at FROM media ORDER BY created_at DESC, id DESC"
@@ -459,7 +815,7 @@ router.get("/media", async (req, res, next) => {
   }
 });
 
-router.post("/media", (req, res, next) => {
+router.post("/media", requireScope("media:write"), (req, res, next) => {
   upload.single("file")(req, res, async (err) => {
     if (err) {
       return res.status(400).json({ error: err.message || "上传失败" });
@@ -487,7 +843,7 @@ router.post("/media", (req, res, next) => {
   });
 });
 
-router.delete("/media/:id", async (req, res, next) => {
+router.delete("/media/:id", requireScope("media:delete"), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效媒体 ID" });

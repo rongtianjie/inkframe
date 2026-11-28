@@ -1,7 +1,7 @@
 const express = require("express");
 const db = require("../db/pool");
 const { DEFAULT_SETTINGS } = require("../db/seed");
-const { resolveSessionUser } = require("../middleware/auth");
+const { resolveSessionUser, verifyPreviewToken } = require("../middleware/auth");
 const { splitFeaturedTitle } = require("../utils/markdown");
 
 const router = express.Router();
@@ -46,6 +46,22 @@ function deepMergeSettings(defaults, stored) {
   return base;
 }
 
+function mergeSettingsPatch(current, patch) {
+  const base = deepMergeSettings(DEFAULT_SETTINGS, current);
+  if (!patch || typeof patch !== "object") return base;
+  for (const key of Object.keys(base)) {
+    const incoming = patch[key];
+    if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+      for (const field of Object.keys(incoming)) {
+        if (incoming[field] !== undefined) {
+          base[key][field] = incoming[field];
+        }
+      }
+    }
+  }
+  return base;
+}
+
 function formatDateDot(isoOrDate) {
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return "";
@@ -82,11 +98,16 @@ function serializePost(row, index = 0) {
     status: row.status,
     isFeatured: Boolean(row.is_featured),
     publishedAt: row.published_at,
+    updatedAt: row.updated_at,
     date: formatDateDot(row.published_at),
   };
 }
 
-async function getSiteData({ includeDrafts = false, previewTemplate = null } = {}) {
+async function getSiteData({
+  includeDrafts = false,
+  previewPostSlug = null,
+  previewTemplate = null,
+} = {}) {
   const settingsRes = await db.query(
     "SELECT active_template, settings FROM site_settings WHERE id = 1"
   );
@@ -109,14 +130,32 @@ async function getSiteData({ includeDrafts = false, previewTemplate = null } = {
     ORDER BY c.sort_order ASC, c.id ASC
   `);
 
-  const whereClause = includeDrafts ? "" : "WHERE p.status = 'published'";
-  const postsRes = await db.query(`
-    SELECT p.*, c.name AS category_name, c.slug AS category_slug
-    FROM posts p
-    LEFT JOIN categories c ON c.id = p.category_id
-    ${whereClause}
-    ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
-  `);
+  let postsRes;
+  if (includeDrafts) {
+    postsRes = await db.query(`
+      SELECT p.*, c.name AS category_name, c.slug AS category_slug
+      FROM posts p
+      LEFT JOIN categories c ON c.id = p.category_id
+      ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
+    `);
+  } else if (previewPostSlug) {
+    postsRes = await db.query(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+       FROM posts p
+       LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.status = 'published' OR p.slug = $1
+       ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC`,
+      [previewPostSlug]
+    );
+  } else {
+    postsRes = await db.query(`
+      SELECT p.*, c.name AS category_name, c.slug AS category_slug
+      FROM posts p
+      LEFT JOIN categories c ON c.id = p.category_id
+      WHERE p.status = 'published'
+      ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
+    `);
+  }
 
   const posts = postsRes.rows.map((r, i) => serializePost(r, i));
 
@@ -141,12 +180,24 @@ router.get("/health", async (req, res) => {
 router.get("/site", async (req, res, next) => {
   try {
     const requestedTpl = req.query.preview_template;
+    const previewPayload = req.query.preview_token
+      ? verifyPreviewToken(String(req.query.preview_token))
+      : null;
+
     let previewTemplate = null;
     if (requestedTpl && TEMPLATE_IDS.has(String(requestedTpl))) {
       const admin = await resolveSessionUser(req);
-      if (admin) previewTemplate = String(requestedTpl);
+      if (admin || (previewPayload && previewPayload.template === String(requestedTpl))) {
+        previewTemplate = String(requestedTpl);
+      }
+    } else if (previewPayload?.template && TEMPLATE_IDS.has(String(previewPayload.template))) {
+      previewTemplate = String(previewPayload.template);
     }
-    const data = await getSiteData({ previewTemplate });
+
+    const data = await getSiteData({
+      previewTemplate,
+      previewPostSlug: previewPayload?.slug || null,
+    });
     res.json(data);
   } catch (err) {
     next(err);
@@ -157,8 +208,13 @@ router.get("/posts/:slug", async (req, res, next) => {
   try {
     const slug = decodeURIComponent(req.params.slug);
     const preview = req.query.preview === "1";
+    const previewPayload = req.query.preview_token
+      ? verifyPreviewToken(String(req.query.preview_token))
+      : null;
     let allowDraft = false;
-    if (preview) {
+    if (previewPayload && (!previewPayload.slug || previewPayload.slug === slug)) {
+      allowDraft = true;
+    } else if (preview) {
       const admin = await resolveSessionUser(req);
       allowDraft = Boolean(admin);
     }
@@ -184,6 +240,7 @@ module.exports = {
   TEMPLATES,
   TEMPLATE_IDS,
   deepMergeSettings,
+  mergeSettingsPatch,
   getSiteData,
   serializePost,
 };

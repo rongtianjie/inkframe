@@ -2,7 +2,7 @@ const express = require("express");
 const fs = require("fs");
 const path = require("path");
 const config = require("../config");
-const { resolveSessionUser } = require("../middleware/auth");
+const { resolveSessionUser, verifyPreviewToken } = require("../middleware/auth");
 const { getSiteData, TEMPLATE_IDS } = require("./public");
 
 const router = express.Router();
@@ -23,13 +23,38 @@ router.get(["/admin", "/admin/*"], (req, res) => {
 async function renderBlogShell(req, res, next) {
   try {
     const requestedTpl = req.query.preview_template;
-    let previewTemplate = null;
-    if (requestedTpl && TEMPLATE_IDS.has(String(requestedTpl))) {
-      const admin = await resolveSessionUser(req);
-      if (admin) previewTemplate = String(requestedTpl);
+    const previewPayload = req.query.preview_token
+      ? verifyPreviewToken(String(req.query.preview_token))
+      : null;
+    const wantsDraftPreview = req.query.preview === "1";
+
+    let admin = null;
+    if (requestedTpl || wantsDraftPreview) {
+      admin = await resolveSessionUser(req);
     }
 
-    const siteData = await getSiteData({ previewTemplate });
+    let previewTemplate = null;
+    if (requestedTpl && TEMPLATE_IDS.has(String(requestedTpl))) {
+      if (admin || (previewPayload && previewPayload.template === String(requestedTpl))) {
+        previewTemplate = String(requestedTpl);
+      }
+    } else if (previewPayload?.template && TEMPLATE_IDS.has(String(previewPayload.template))) {
+      previewTemplate = String(previewPayload.template);
+    }
+
+    let previewPostSlug = null;
+    let includeDrafts = false;
+    if (previewPayload?.slug) {
+      previewPostSlug = previewPayload.slug;
+    } else if (wantsDraftPreview && admin) {
+      includeDrafts = true;
+    }
+
+    const siteData = await getSiteData({
+      includeDrafts,
+      previewPostSlug,
+      previewTemplate,
+    });
     const tpl = siteData.activeTemplate;
     const siteMeta = siteData.settings.site || {};
 

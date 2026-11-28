@@ -101,6 +101,9 @@
     posts: [],
     categories: [],
     media: [],
+    tokens: [],
+    tokenPresets: {},
+    allScopes: [],
     settingsData: null,
     editingPost: null,
     editorMode: "markdown",
@@ -108,16 +111,20 @@
   };
 
   async function loadAllAdminData() {
-    const [postsRes, catsRes, settingsRes, mediaRes] = await Promise.all([
+    const [postsRes, catsRes, settingsRes, mediaRes, tokensRes] = await Promise.all([
       api("/api/admin/posts"),
       api("/api/admin/categories"),
       api("/api/admin/settings"),
       api("/api/admin/media"),
+      api("/api/admin/tokens"),
     ]);
     state.posts = postsRes.posts || [];
     state.categories = catsRes.categories || [];
     state.settingsData = settingsRes;
     state.media = mediaRes.media || [];
+    state.tokens = tokensRes.tokens || [];
+    state.tokenPresets = tokensRes.presets || {};
+    state.allScopes = tokensRes.allScopes || [];
   }
 
   /* ========================= Login View ========================= */
@@ -1306,7 +1313,7 @@
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.delCat);
         if (!confirm("删除分类后，该分类下文章会变为「未分类」，确认删除？")) return;
-        await api(`/api/admin/categories/${id}`, { method: "DELETE" });
+        await api(`/api/admin/categories/${id}?force=true`, { method: "DELETE" });
         await loadAllAdminData();
         renderApp();
         toast("分类已删除");
@@ -1458,11 +1465,212 @@
 
   /* ===================== 7. Account Tab ===================== */
 
+  const SCOPE_LABELS = {
+    "posts:read": "读取文章与草稿",
+    "posts:write": "编写/修改/发布文章",
+    "posts:delete": "删除文章",
+    "categories:read": "读取分类",
+    "categories:write": "创建/修改分类",
+    "categories:delete": "删除分类",
+    "media:read": "读取媒体库",
+    "media:write": "上传图片",
+    "media:delete": "删除图片",
+    "profile:read": "读取作者信息",
+    "profile:write": "修改作者信息",
+    "site:read": "读取主页与模板配置",
+    "site:write": "修改主页配置与切换模板",
+  };
+
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function showTokenCreatedModal(rawToken, record) {
+    const origin = window.location.origin;
+    const modalRoot = document.getElementById("modal-root");
+    const cliCmd = `node cli/index.js profile add prod --url ${origin} --token ${rawToken}`;
+    const mcpSnippet = JSON.stringify(
+      {
+        mcpServers: {
+          "field-notes": {
+            command: "node",
+            args: ["/path/to/homepage/cli/mcp.js"],
+            env: {
+              FIELD_NOTES_URL: origin,
+              FIELD_NOTES_TOKEN: rawToken,
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="token-created-modal">
+        <div class="modal-box" style="max-width:680px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <strong>API Token 已签发：${esc(record.name)}</strong>
+            <button class="btn btn-sm" id="close-token-modal" type="button">关闭</button>
+          </div>
+          <p style="margin:0 0 12px;color:var(--a-danger);font-size:13px;">
+            请立即复制保存以下 Token，关闭此弹窗后服务端将不再展示明文。
+          </p>
+          <div class="token-box">
+            <code id="created-token-val">${esc(rawToken)}</code>
+            <button class="btn btn-primary btn-sm" id="copy-raw-token" type="button">复制 Token</button>
+          </div>
+          <div class="field" style="margin-top:14px;">
+            <label>本地 CLI 快速配置命令</label>
+            <div class="token-box">
+              <code>${esc(cliCmd)}</code>
+              <button class="btn btn-sm" id="copy-cli-cmd" type="button">复制</button>
+            </div>
+          </div>
+          <div class="field" style="margin-top:14px;margin-bottom:0;">
+            <label>MCP 客户端环境变量配置示例</label>
+            <pre class="code-pre">${esc(mcpSnippet)}</pre>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("close-token-modal").onclick = () => (modalRoot.innerHTML = "");
+    document.getElementById("token-created-modal").onclick = (e) => {
+      if (e.target.id === "token-created-modal") modalRoot.innerHTML = "";
+    };
+    document.getElementById("copy-raw-token").onclick = async () => {
+      await navigator.clipboard?.writeText(rawToken);
+      toast("已复制 API Token");
+    };
+    document.getElementById("copy-cli-cmd").onclick = async () => {
+      await navigator.clipboard?.writeText(cliCmd);
+      toast("已复制 CLI 配置命令");
+    };
+  }
+
   function renderAccountTab(main) {
+    const presets = state.tokenPresets || {};
+    const allScopes = state.allScopes || Object.keys(SCOPE_LABELS);
+    const defaultScopes = presets.editor || ["posts:read", "posts:write", "categories:read", "categories:write", "media:read", "media:write", "profile:read", "profile:write", "site:read"];
+
     main.innerHTML = `
       <div class="page-header">
         <h1>账号与安全</h1>
       </div>
+
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
+          <div>
+            <h3 style="margin:0 0 4px;">AI Agent API Token 管理</h3>
+            <p style="margin:0;color:var(--a-muted);font-size:13px;">
+              为本地 MCP Server 或 CLI 签发可独立控制权限与吊销的访问令牌，无需在本地保存管理员密码。
+            </p>
+          </div>
+        </div>
+
+        <form id="create-token-form" class="token-form">
+          <div class="grid-3">
+            <div class="field" style="margin:0;">
+              <label>Token 名称 *</label>
+              <input class="input" id="tok-name" required placeholder="例如：MacBook Antigravity">
+            </div>
+            <div class="field" style="margin:0;">
+              <label>权限预设</label>
+              <select class="select" id="tok-preset">
+                <option value="read">只读（read）</option>
+                <option value="editor" selected>写作与作者配置（editor）</option>
+                <option value="admin">全量控制（admin：含主页/模板/删除）</option>
+                <option value="custom">自定义细粒度权限</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>有效期</label>
+              <select class="select" id="tok-exp">
+                <option value="">永不过期</option>
+                <option value="30">30 天</option>
+                <option value="90" selected>90 天</option>
+                <option value="365">365 天</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field" style="margin-top:14px;">
+            <label>授权范围（Scopes）</label>
+            <div class="scope-grid" id="scope-grid">
+              ${allScopes
+                .map((s) => {
+                  const checked = defaultScopes.includes(s) ? " checked" : "";
+                  return `
+                  <label class="scope-chip">
+                    <input type="checkbox" value="${esc(s)}"${checked}>
+                    <span><strong>${esc(s)}</strong><small>${esc(SCOPE_LABELS[s] || s)}</small></span>
+                  </label>`;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <button class="btn btn-primary" type="submit">生成 API Token</button>
+        </form>
+
+        <div class="table-wrap" style="margin-top:20px;">
+          <table>
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>前缀</th>
+                <th>权限范围</th>
+                <th>最近使用</th>
+                <th>有效期</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                state.tokens.length
+                  ? state.tokens
+                      .map((t) => {
+                        const isRevoked = Boolean(t.revoked_at);
+                        const isExpired =
+                          !isRevoked &&
+                          t.expires_at &&
+                          new Date(t.expires_at).getTime() <= Date.now();
+                        const statusBadge = isRevoked
+                          ? '<span class="badge badge-draft">已吊销</span>'
+                          : isExpired
+                          ? '<span class="badge badge-draft">已过期</span>'
+                          : '<span class="badge badge-pub">有效</span>';
+                        const scopesList = Array.isArray(t.scopes) ? t.scopes : [];
+                        return `
+                        <tr>
+                          <td><strong>${esc(t.name)}</strong></td>
+                          <td><code>${esc(t.token_prefix)}</code></td>
+                          <td><span style="font-size:12px;color:var(--a-muted);">${esc(scopesList.join(", "))}</span></td>
+                          <td style="font-size:12.5px;">${esc(formatDateTime(t.last_used_at))}</td>
+                          <td style="font-size:12.5px;">${t.expires_at ? esc(formatDateTime(t.expires_at)) : "永久"}</td>
+                          <td>${statusBadge}</td>
+                          <td>
+                            ${
+                              isRevoked
+                                ? `<button class="btn btn-sm btn-danger" data-purge-token="${t.id}" type="button">清理记录</button>`
+                                : `<button class="btn btn-sm btn-danger" data-revoke-token="${t.id}" type="button">吊销</button>`
+                            }
+                          </td>
+                        </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="7" style="color:var(--a-muted);">尚未签发任何 API Token。</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card" style="max-width:480px;">
         <h3 style="margin:0 0 14px;">修改管理员账号与密码</h3>
         <form id="pw-form">
@@ -1482,6 +1690,79 @@
         </form>
       </div>
     `;
+
+    const presetSel = document.getElementById("tok-preset");
+    const scopeInputs = Array.from(main.querySelectorAll("#scope-grid input[type='checkbox']"));
+
+    presetSel.addEventListener("change", () => {
+      const val = presetSel.value;
+      if (val !== "custom" && Array.isArray(presets[val])) {
+        const set = new Set(presets[val]);
+        scopeInputs.forEach((cb) => {
+          cb.checked = set.has(cb.value);
+        });
+      }
+    });
+
+    scopeInputs.forEach((cb) => {
+      cb.addEventListener("change", () => {
+        presetSel.value = "custom";
+      });
+    });
+
+    document.getElementById("create-token-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const selectedScopes = scopeInputs.filter((cb) => cb.checked).map((cb) => cb.value);
+      if (selectedScopes.length === 0) {
+        toast("请至少勾选一项权限");
+        return;
+      }
+      try {
+        const expVal = document.getElementById("tok-exp").value;
+        const res = await api("/api/admin/tokens", {
+          method: "POST",
+          body: {
+            name: document.getElementById("tok-name").value.trim(),
+            scopes: selectedScopes,
+            expiresInDays: expVal ? Number(expVal) : null,
+          },
+        });
+        await loadAllAdminData();
+        renderApp();
+        showTokenCreatedModal(res.token, res.record);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    main.querySelectorAll("[data-revoke-token]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.revokeToken);
+        if (!confirm("吊销后使用该 Token 的本地 Agent 将立即无法连接，确认吊销？")) return;
+        try {
+          await api(`/api/admin/tokens/${id}`, { method: "DELETE" });
+          await loadAllAdminData();
+          renderApp();
+          toast("Token 已吊销");
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    main.querySelectorAll("[data-purge-token]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.purgeToken);
+        try {
+          await api(`/api/admin/tokens/${id}?purge=1`, { method: "DELETE" });
+          await loadAllAdminData();
+          renderApp();
+          toast("已清理记录");
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
 
     document.getElementById("pw-form").addEventListener("submit", async (e) => {
       e.preventDefault();
