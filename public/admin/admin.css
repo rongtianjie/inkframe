@@ -315,32 +315,68 @@ th {
 }
 
 .tool-btn:hover { border-color: var(--a-accent); color: var(--a-accent); }
+.tool-btn.is-active {
+  background: #f3eae2;
+  border-color: var(--a-accent);
+  color: var(--a-accent);
+  font-weight: 600;
+}
 
 .md-split {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr 1fr;
   border: 1px solid var(--a-line);
   border-radius: 0 0 10px 10px;
   background: var(--a-surface);
-  min-height: 460px;
+  height: clamp(480px, 65vh, 720px);
+  overflow: hidden;
 }
 
 .md-input {
   border: 0;
   border-right: 1px solid var(--a-line);
   padding: 16px;
-  resize: vertical;
-  min-height: 460px;
+  resize: none;
+  height: 100%;
+  overflow-y: auto;
   font-family: var(--a-mono);
   font-size: 13.5px;
   line-height: 1.7;
   outline: none;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
 }
 
-.md-preview, .wysiwyg-area {
+.md-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+  padding: 16px;
+  font-family: var(--a-mono);
+  font-size: 13.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  box-sizing: border-box;
+}
+
+.md-preview {
+  padding: 18px 22px;
+  height: 100%;
+  overflow-y: auto;
+  line-height: 1.85;
+  position: relative;
+}
+
+.wysiwyg-area {
   padding: 18px 22px;
   min-height: 460px;
-  max-height: 680px;
+  max-height: clamp(480px, 65vh, 720px);
   overflow-y: auto;
   line-height: 1.85;
 }
@@ -526,7 +562,8 @@ th {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
   .sidebar-foot { margin-top: 0; border-top: 0; flex-direction: row; }
-  .md-split { grid-template-columns: 1fr; }
-  .md-input { border-right: 0; border-bottom: 1px solid var(--a-line); min-height: 300px; }
+  .md-split { grid-template-columns: 1fr; height: auto; }
+  .md-input { border-right: 0; border-bottom: 1px solid var(--a-line); height: 320px; }
+  .md-preview { height: 320px; }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
 }

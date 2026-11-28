@@ -51,6 +51,45 @@
       : raw;
   }
 
+  function mdToAnchoredHtml(md) {
+    const src = String(md || "");
+    if (!window.marked || !window.marked.lexer || !window.marked.parser) {
+      return mdToSafeHtml(src);
+    }
+
+    const tokens = window.marked.lexer(src);
+    const out = [];
+    let charCursor = 0;
+
+    for (const token of tokens) {
+      const idx = src.indexOf(token.raw, charCursor);
+      const lineIdx =
+        idx !== -1
+          ? (src.slice(0, idx).match(/\n/g) || []).length
+          : (src.slice(0, charCursor).match(/\n/g) || []).length;
+      if (idx !== -1) {
+        charCursor = idx + token.raw.length;
+      }
+
+      if (token.type === "space") continue;
+
+      const single = Object.assign([token], { links: tokens.links });
+      const rawHtml = window.marked.parser(single);
+      const cleanHtml = window.DOMPurify
+        ? window.DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } })
+        : rawHtml;
+
+      const temp = document.createElement("div");
+      temp.innerHTML = cleanHtml;
+      Array.from(temp.children).forEach((el) => {
+        el.setAttribute("data-source-line", String(lineIdx));
+      });
+      out.push(temp.innerHTML);
+    }
+
+    return out.join("");
+  }
+
   function htmlToMd(html) {
     if (!turndown) return html;
     return turndown.turndown(String(html || "")).trim();
@@ -398,11 +437,13 @@
             <button class="tool-btn" data-fmt="quote" type="button">引用</button>
             <button class="tool-btn" data-fmt="code" type="button">代码块</button>
             <button class="tool-btn" data-fmt="image" type="button">插入图片</button>
+            <button class="tool-btn is-active" id="sync-scroll-btn" type="button" aria-pressed="true"${state.editorMode === "markdown" ? "" : " hidden"}>同步滚动：开</button>
           </div>
         </div>
 
         <div id="md-editor-box" class="md-split"${state.editorMode === "markdown" ? "" : " hidden"}>
           <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文...">${esc(p.contentMd)}</textarea>
+          <div class="md-mirror" id="md-mirror" aria-hidden="true"></div>
           <div class="md-preview" id="md-preview"></div>
         </div>
 
@@ -460,11 +501,148 @@
     `;
 
     const mdTextarea = document.getElementById("md-textarea");
+    const mdMirror = document.getElementById("md-mirror");
     const mdPreview = document.getElementById("md-preview");
     const wysiwygArea = document.getElementById("wysiwyg-area");
+    const syncScrollBtn = document.getElementById("sync-scroll-btn");
+
+    let syncScrollEnabled = true;
+    let cachedLineTops = null;
+    let cachedAnchors = null;
+    let activeScroller = null;
+    let unlockTimer = null;
+    let scrollRaf = null;
+
+    function invalidateSyncCache() {
+      cachedLineTops = null;
+      cachedAnchors = null;
+    }
+
+    function measureLineTops() {
+      if (cachedLineTops) return cachedLineTops;
+      const width = mdTextarea.clientWidth;
+      if (!width) return [0];
+
+      mdMirror.style.width = `${width}px`;
+      const lines = mdTextarea.value.split("\n");
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < lines.length; i++) {
+        const div = document.createElement("div");
+        div.textContent = lines[i] || "\u200b";
+        frag.appendChild(div);
+      }
+      mdMirror.replaceChildren(frag);
+
+      const baseTop = mdMirror.firstElementChild ? mdMirror.firstElementChild.offsetTop : 0;
+      cachedLineTops = Array.from(mdMirror.children, (el) => el.offsetTop - baseTop);
+      return cachedLineTops;
+    }
+
+    function buildAnchors() {
+      if (cachedAnchors) return cachedAnchors;
+      const lineTops = measureLineTops();
+      const maxLeft = Math.max(0, mdTextarea.scrollHeight - mdTextarea.clientHeight);
+      const maxRight = Math.max(0, mdPreview.scrollHeight - mdPreview.clientHeight);
+
+      const scrollAnchors = [{ leftY: 0, rightY: 0 }];
+      const fullAnchors = [{ leftY: 0, rightY: 0 }];
+
+      const previewPadTop = parseFloat(getComputedStyle(mdPreview).paddingTop) || 0;
+      const previewOrigin = mdPreview.getBoundingClientRect().top - mdPreview.scrollTop + previewPadTop;
+
+      mdPreview.querySelectorAll("[data-source-line]").forEach((el) => {
+        const line = Number(el.getAttribute("data-source-line"));
+        const leftY = Math.max(0, lineTops[Math.min(line, lineTops.length - 1)] ?? 0);
+        const rightY = Math.max(0, el.getBoundingClientRect().top - previewOrigin);
+
+        const lastFull = fullAnchors[fullAnchors.length - 1];
+        if (leftY > lastFull.leftY && rightY > lastFull.rightY) {
+          fullAnchors.push({ leftY, rightY });
+        }
+
+        const lastScroll = scrollAnchors[scrollAnchors.length - 1];
+        if (leftY < maxLeft && rightY < maxRight && leftY > lastScroll.leftY && rightY > lastScroll.rightY) {
+          scrollAnchors.push({ leftY, rightY });
+        }
+      });
+
+      const lastScroll = scrollAnchors[scrollAnchors.length - 1];
+      scrollAnchors.push({
+        leftY: Math.max(lastScroll.leftY, maxLeft),
+        rightY: Math.max(lastScroll.rightY, maxRight),
+      });
+
+      const lastFull = fullAnchors[fullAnchors.length - 1];
+      fullAnchors.push({
+        leftY: Math.max(lastFull.leftY, mdTextarea.scrollHeight),
+        rightY: Math.max(lastFull.rightY, mdPreview.scrollHeight),
+      });
+
+      cachedAnchors = { scrollAnchors, fullAnchors, lineTops, maxLeft, maxRight };
+      return cachedAnchors;
+    }
+
+    function interpolate(anchors, pos, fromKey, toKey) {
+      if (!anchors.length) return 0;
+      if (pos <= anchors[0][fromKey]) return anchors[0][toKey];
+      const last = anchors[anchors.length - 1];
+      if (pos >= last[fromKey]) return last[toKey];
+
+      let lo = 0;
+      let hi = anchors.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (anchors[mid][fromKey] <= pos) lo = mid;
+        else hi = mid;
+      }
+      const a = anchors[lo];
+      const b = anchors[hi];
+      const span = b[fromKey] - a[fromKey];
+      const ratio = span > 0 ? (pos - a[fromKey]) / span : 0;
+      return a[toKey] + ratio * (b[toKey] - a[toKey]);
+    }
+
+    function lockScroller(side) {
+      activeScroller = side;
+      clearTimeout(unlockTimer);
+      unlockTimer = setTimeout(() => {
+        if (activeScroller === side) activeScroller = null;
+      }, 120);
+    }
+
+    function syncLeftToRight() {
+      if (!syncScrollEnabled || state.editorMode !== "markdown") return;
+      const { scrollAnchors, maxRight } = buildAnchors();
+      const target = interpolate(scrollAnchors, mdTextarea.scrollTop, "leftY", "rightY");
+      lockScroller("left");
+      mdPreview.scrollTop = Math.min(maxRight, Math.max(0, target));
+    }
+
+    function syncRightToLeft() {
+      if (!syncScrollEnabled || state.editorMode !== "markdown") return;
+      const { scrollAnchors, maxLeft } = buildAnchors();
+      const target = interpolate(scrollAnchors, mdPreview.scrollTop, "rightY", "leftY");
+      lockScroller("right");
+      mdTextarea.scrollTop = Math.min(maxLeft, Math.max(0, target));
+    }
+
+    function followCaretInPreview() {
+      if (!syncScrollEnabled || state.editorMode !== "markdown") return;
+      const { fullAnchors, lineTops, maxRight } = buildAnchors();
+      const caretLine = mdTextarea.value.slice(0, mdTextarea.selectionStart).split("\n").length - 1;
+      const caretLeftY = lineTops[Math.min(caretLine, lineTops.length - 1)] ?? 0;
+      const caretRightY = interpolate(fullAnchors, caretLeftY, "leftY", "rightY");
+      const visualOffset = Math.max(24, Math.min(mdPreview.clientHeight - 48, caretLeftY - mdTextarea.scrollTop));
+      const desiredTop = Math.min(maxRight, Math.max(0, caretRightY - visualOffset));
+      if (Math.abs(mdPreview.scrollTop - desiredTop) > 12) {
+        lockScroller("left");
+        mdPreview.scrollTop = desiredTop;
+      }
+    }
 
     function syncPreview() {
-      mdPreview.innerHTML = mdToSafeHtml(mdTextarea.value);
+      mdPreview.innerHTML = mdToAnchoredHtml(mdTextarea.value);
+      invalidateSyncCache();
     }
 
     if (state.editorMode === "markdown") {
@@ -476,7 +654,65 @@
     mdTextarea.addEventListener("input", () => {
       p.contentMd = mdTextarea.value;
       syncPreview();
+      requestAnimationFrame(() => followCaretInPreview());
     });
+
+    mdTextarea.addEventListener("keyup", (e) => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) {
+        requestAnimationFrame(() => followCaretInPreview());
+      }
+    });
+
+    mdTextarea.addEventListener("click", () => {
+      requestAnimationFrame(() => followCaretInPreview());
+    });
+
+    mdTextarea.addEventListener(
+      "scroll",
+      () => {
+        if (!syncScrollEnabled || activeScroller === "right") return;
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = requestAnimationFrame(() => syncLeftToRight());
+      },
+      { passive: true }
+    );
+
+    mdPreview.addEventListener(
+      "scroll",
+      () => {
+        if (!syncScrollEnabled || activeScroller === "left") return;
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = requestAnimationFrame(() => syncRightToLeft());
+      },
+      { passive: true }
+    );
+
+    mdPreview.addEventListener(
+      "load",
+      () => {
+        invalidateSyncCache();
+      },
+      true
+    );
+
+    if ("ResizeObserver" in window) {
+      const ro = new ResizeObserver(() => invalidateSyncCache());
+      ro.observe(mdTextarea);
+      ro.observe(mdPreview);
+    }
+
+    if (syncScrollBtn) {
+      syncScrollBtn.addEventListener("click", () => {
+        syncScrollEnabled = !syncScrollEnabled;
+        syncScrollBtn.classList.toggle("is-active", syncScrollEnabled);
+        syncScrollBtn.setAttribute("aria-pressed", String(syncScrollEnabled));
+        syncScrollBtn.textContent = syncScrollEnabled ? "同步滚动：开" : "同步滚动：关";
+        if (syncScrollEnabled && state.editorMode === "markdown") {
+          invalidateSyncCache();
+          syncLeftToRight();
+        }
+      });
+    }
 
     wysiwygArea.addEventListener("input", () => {
       p.contentMd = htmlToMd(wysiwygArea.innerHTML);
@@ -503,6 +739,11 @@
         );
         document.getElementById("md-editor-box").hidden = nextMode !== "markdown";
         document.getElementById("wysiwyg-box").hidden = nextMode !== "wysiwyg";
+        if (syncScrollBtn) syncScrollBtn.hidden = nextMode !== "markdown";
+        if (nextMode === "markdown") {
+          invalidateSyncCache();
+          requestAnimationFrame(() => syncLeftToRight());
+        }
       });
     });
 
@@ -516,6 +757,7 @@
       mdTextarea.focus();
       p.contentMd = mdTextarea.value;
       syncPreview();
+      requestAnimationFrame(() => followCaretInPreview());
     }
 
     main.querySelectorAll("[data-fmt]").forEach((btn) => {
