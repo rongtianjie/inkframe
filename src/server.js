@@ -1,0 +1,83 @@
+const express = require("express");
+const path = require("path");
+const fs = require("fs");
+const cookieParser = require("cookie-parser");
+const config = require("./config");
+const { waitForDatabase } = require("./db/pool");
+const { migrate } = require("./db/migrate");
+const { seed } = require("./db/seed");
+const authRoutes = require("./routes/auth");
+const { router: publicRoutes } = require("./routes/public");
+const adminRoutes = require("./routes/admin");
+const pageRoutes = require("./routes/pages");
+
+function createApp() {
+  const app = express();
+  app.set("trust proxy", 1);
+
+  app.use(express.json({ limit: "4mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "4mb" }));
+  app.use(cookieParser());
+
+  // Serve self-hosted frontend vendor libraries without relying on external CDNs
+  app.get("/vendor/marked.js", (req, res) => {
+    res.sendFile(path.join(config.rootDir, "node_modules/marked/lib/marked.umd.js"));
+  });
+  app.get("/vendor/turndown.js", (req, res) => {
+    res.sendFile(path.join(config.rootDir, "node_modules/turndown/dist/turndown.js"));
+  });
+  app.get("/vendor/purify.js", (req, res) => {
+    res.sendFile(path.join(config.rootDir, "node_modules/dompurify/dist/purify.min.js"));
+  });
+
+  // Ensure uploads dir exists and serve uploaded media
+  fs.mkdirSync(config.uploadDir, { recursive: true });
+  app.use("/uploads", express.static(config.uploadDir, { maxAge: "7d" }));
+
+  // Serve static public assets (avoid auto-serving raw public/index.html)
+  app.use(
+    express.static(config.publicDir, {
+      index: false,
+      maxAge: "1h",
+    })
+  );
+
+  // API endpoints
+  app.use("/api/auth", authRoutes);
+  app.use("/api/admin", adminRoutes);
+  app.use("/api", publicRoutes);
+
+  // Page routes (/admin, /, /story/:slug, /favorites)
+  app.use("/", pageRoutes);
+
+  // Error handler
+  app.use((err, req, res, next) => {
+    console.error("[server] Error:", err);
+    if (req.path.startsWith("/api/")) {
+      return res.status(500).json({ error: err.message || "服务器内部错误" });
+    }
+    res.status(500).send("Internal Server Error");
+  });
+
+  return app;
+}
+
+async function start() {
+  await waitForDatabase();
+  await migrate();
+  await seed();
+
+  const app = createApp();
+  app.listen(config.port, "0.0.0.0", () => {
+    console.log(`[server] Blog listening on http://0.0.0.0:${config.port}`);
+  });
+}
+
+if (require.main === module) {
+  start().catch((err) => {
+    console.error("[server] Failed to start:", err);
+    process.exit(1);
+  });
+}
+
+module.exports = { createApp, start };

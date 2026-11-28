@@ -1,0 +1,9 @@
+node_modules
+.git
+.env
+.env.*
+uploads
+data
+dist
+*.qoder.site
+.DS_Store

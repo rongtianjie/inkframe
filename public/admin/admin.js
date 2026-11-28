@@ -1,0 +1,1277 @@
+(function () {
+  "use strict";
+
+  const root = document.getElementById("admin-root");
+  const toastEl = document.getElementById("admin-toast");
+
+  const turndown = window.TurndownService
+    ? new window.TurndownService({
+        headingStyle: "atx",
+        codeBlockStyle: "fenced",
+        bulletListMarker: "-",
+      })
+    : null;
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("is-visible");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), 2400);
+  }
+
+  async function api(url, options = {}) {
+    const opts = { ...options };
+    if (opts.body && !(opts.body instanceof FormData)) {
+      opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+      opts.body = JSON.stringify(opts.body);
+    }
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  function mdToSafeHtml(md) {
+    if (!window.marked) return `<p>${esc(md)}</p>`;
+    const raw = window.marked.parse(String(md || ""), { gfm: true, breaks: false });
+    return window.DOMPurify
+      ? window.DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } })
+      : raw;
+  }
+
+  function htmlToMd(html) {
+    if (!turndown) return html;
+    return turndown.turndown(String(html || "")).trim();
+  }
+
+  const state = {
+    user: null,
+    tab: "posts",
+    posts: [],
+    categories: [],
+    media: [],
+    settingsData: null,
+    editingPost: null,
+    editorMode: "markdown",
+    modalHTML: "",
+  };
+
+  async function loadAllAdminData() {
+    const [postsRes, catsRes, settingsRes, mediaRes] = await Promise.all([
+      api("/api/admin/posts"),
+      api("/api/admin/categories"),
+      api("/api/admin/settings"),
+      api("/api/admin/media"),
+    ]);
+    state.posts = postsRes.posts || [];
+    state.categories = catsRes.categories || [];
+    state.settingsData = settingsRes;
+    state.media = mediaRes.media || [];
+  }
+
+  /* ========================= Login View ========================= */
+
+  function renderLogin(errorMsg = "") {
+    root.innerHTML = `
+      <div class="login-wrap">
+        <form class="login-card" id="login-form">
+          <h1>博客管理后台</h1>
+          <p class="login-sub">请使用管理员账号登录以管理文章、主页与模板。</p>
+          ${errorMsg ? `<div class="error-msg">${esc(errorMsg)}</div>` : ""}
+          <div class="field">
+            <label for="login-user">用户名</label>
+            <input class="input" id="login-user" name="username" required autocomplete="username" autofocus>
+          </div>
+          <div class="field">
+            <label for="login-pass">密码</label>
+            <input class="input" id="login-pass" name="password" type="password" required autocomplete="current-password">
+          </div>
+          <button class="btn btn-primary" type="submit" style="width:100%;margin-top:8px;">登录后台</button>
+          <div style="margin-top:18px;text-align:center;">
+            <a href="/" style="font-size:13px;color:var(--a-muted);">← 返回博客首页</a>
+          </div>
+        </form>
+      </div>
+    `;
+
+    document.getElementById("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await api("/api/auth/login", {
+          method: "POST",
+          body: {
+            username: fd.get("username"),
+            password: fd.get("password"),
+          },
+        });
+        state.user = res.user;
+        await loadAllAdminData();
+        renderApp();
+        toast("登录成功");
+      } catch (err) {
+        renderLogin(err.message);
+      }
+    });
+  }
+
+  /* ========================= App Shell ========================= */
+
+  function renderApp() {
+    const tabs = [
+      { id: "posts", label: "文章管理" },
+      { id: "homepage", label: "主页信息编辑" },
+      { id: "templates", label: "主题模板" },
+      { id: "categories", label: "分类管理" },
+      { id: "media", label: "媒体图片库" },
+      { id: "account", label: "账号与安全" },
+    ];
+
+    root.innerHTML = `
+      <div class="app-shell">
+        <aside class="sidebar">
+          <div class="sidebar-brand">
+            <strong>博客控制台</strong>
+            <span>当前管理员：${esc(state.user?.username || "admin")}</span>
+          </div>
+          ${tabs
+            .map(
+              (t) =>
+                `<button class="nav-btn${state.tab === t.id || (state.tab === "editor" && t.id === "posts") ? " is-active" : ""}" data-tab="${t.id}" type="button">${esc(t.label)}</button>`
+            )
+            .join("")}
+          <div class="sidebar-foot">
+            <a class="btn" href="/" target="_blank">访问前台博客 ↗</a>
+            <button class="btn btn-danger" id="logout-btn" type="button">退出登录</button>
+          </div>
+        </aside>
+        <main class="main-area" id="admin-main"></main>
+      </div>
+      <div id="modal-root"></div>
+    `;
+
+    root.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.tab = btn.dataset.tab;
+        if (state.tab !== "editor") state.editingPost = null;
+        renderApp();
+      });
+    });
+
+    document.getElementById("logout-btn").addEventListener("click", async () => {
+      await api("/api/auth/logout", { method: "POST" });
+      state.user = null;
+      renderLogin();
+      toast("已退出登录");
+    });
+
+    const main = document.getElementById("admin-main");
+    if (state.tab === "posts") renderPostsTab(main);
+    else if (state.tab === "editor") renderEditorTab(main);
+    else if (state.tab === "homepage") renderHomepageTab(main);
+    else if (state.tab === "templates") renderTemplatesTab(main);
+    else if (state.tab === "categories") renderCategoriesTab(main);
+    else if (state.tab === "media") renderMediaTab(main);
+    else if (state.tab === "account") renderAccountTab(main);
+  }
+
+  /* ======================= 1. Posts List ======================= */
+
+  function renderPostsTab(main) {
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>文章管理（${state.posts.length}）</h1>
+        <button class="btn btn-primary" id="new-post-btn" type="button">+ 新建文章</button>
+      </div>
+      <div class="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>标题</th>
+              <th>分类</th>
+              <th>状态</th>
+              <th>发布日期</th>
+              <th style="width:220px;">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              state.posts.length
+                ? state.posts
+                    .map(
+                      (p) => `
+                  <tr>
+                    <td>
+                      <strong>${esc(p.title)}</strong>
+                      ${p.isFeatured ? '<span class="badge badge-feat">精选置顶</span>' : ""}
+                      <div style="font-size:12px;color:var(--a-muted);">/${esc(p.slug)} · ${esc(p.readTime)}</div>
+                    </td>
+                    <td>${esc(p.category || "未分类")}</td>
+                    <td>
+                      <span class="badge ${p.status === "published" ? "badge-pub" : "badge-draft"}">
+                        ${p.status === "published" ? "已发布" : "草稿"}
+                      </span>
+                    </td>
+                    <td>${esc(p.date)}</td>
+                    <td>
+                      <button class="btn btn-sm" data-edit-id="${p.id}" type="button">编辑</button>
+                      <button class="btn btn-sm" data-toggle-status="${p.id}" type="button">${p.status === "published" ? "转草稿" : "发布"}</button>
+                      <button class="btn btn-sm btn-danger" data-del-id="${p.id}" type="button">删除</button>
+                    </td>
+                  </tr>`
+                    )
+                    .join("")
+                : `<tr><td colspan="5" style="text-align:center;color:var(--a-muted);padding:32px;">暂无文章，点击右上角「新建文章」开始创作。</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    document.getElementById("new-post-btn").addEventListener("click", () => {
+      state.editingPost = {
+        id: null,
+        title: "",
+        slug: "",
+        deck: "",
+        excerpt: "",
+        contentMd: "",
+        categoryId: state.categories[0]?.id || "",
+        tags: [],
+        place: "",
+        placeChar: "",
+        coords: "",
+        image: "",
+        imageAlt: "",
+        heroCaption: "",
+        notes: [],
+        keywords: "",
+        status: "published",
+        isFeatured: false,
+        publishedAt: new Date().toISOString().slice(0, 10),
+      };
+      state.editorMode = "markdown";
+      state.tab = "editor";
+      renderApp();
+    });
+
+    main.querySelectorAll("[data-edit-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.editId);
+        const res = await api(`/api/admin/posts/${id}`);
+        const p = res.post;
+        p.publishedAt = p.publishedAt ? new Date(p.publishedAt).toISOString().slice(0, 10) : "";
+        state.editingPost = p;
+        state.editorMode = "markdown";
+        state.tab = "editor";
+        renderApp();
+      });
+    });
+
+    main.querySelectorAll("[data-toggle-status]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.toggleStatus);
+        const post = state.posts.find((x) => x.id === id);
+        if (!post) return;
+        const nextStatus = post.status === "published" ? "draft" : "published";
+        await api(`/api/admin/posts/${id}`, {
+          method: "PUT",
+          body: { status: nextStatus },
+        });
+        await loadAllAdminData();
+        renderApp();
+        toast(nextStatus === "published" ? "文章已发布" : "已转为草稿");
+      });
+    });
+
+    main.querySelectorAll("[data-del-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.delId);
+        if (!confirm("确定永久删除这篇文章吗？此操作不可恢复。")) return;
+        await api(`/api/admin/posts/${id}`, { method: "DELETE" });
+        await loadAllAdminData();
+        renderApp();
+        toast("文章已删除");
+      });
+    });
+  }
+
+  /* ==================== 2. Dual-Mode Post Editor ==================== */
+
+  function renderEditorTab(main) {
+    const p = state.editingPost;
+    const isNew = !p.id;
+    const notes = Array.isArray(p.notes) ? p.notes : [];
+
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>${isNew ? "新建文章" : "编辑文章"}</h1>
+        <div style="display:flex;gap:10px;">
+          <button class="btn" id="back-posts-btn" type="button">← 返回列表</button>
+          <button class="btn btn-primary" id="save-post-btn" type="button">保存文章</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="grid-2">
+          <div class="field">
+            <label>文章标题 *</label>
+            <input class="input" id="post-title" value="${esc(p.title)}" placeholder="例如：在京都，把时间交给小巷。">
+          </div>
+          <div class="field">
+            <label>URL Slug（留空自动生成）</label>
+            <input class="input" id="post-slug" value="${esc(p.slug)}" placeholder="kyoto-notes">
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label>分类</label>
+            <select class="select" id="post-cat">
+              <option value="">未分类</option>
+              ${state.categories
+                .map(
+                  (c) =>
+                    `<option value="${c.id}"${Number(p.categoryId) === Number(c.id) ? " selected" : ""}>${esc(c.name)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>状态</label>
+            <select class="select" id="post-status">
+              <option value="published"${p.status === "published" ? " selected" : ""}>已发布</option>
+              <option value="draft"${p.status === "draft" ? " selected" : ""}>草稿</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>发布日期</label>
+            <input class="input" id="post-date" type="date" value="${esc(p.publishedAt)}">
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label>副标题 / 导语</label>
+            <input class="input" id="post-deck" value="${esc(p.deck)}" placeholder="一句简短的副标题">
+          </div>
+          <div class="field">
+            <label>标签（逗号分隔）</label>
+            <input class="input" id="post-tags" value="${esc((p.tags || []).join(", "))}" placeholder="#旅行, #随笔">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>摘要（展示在首页卡片）</label>
+          <textarea class="textarea" id="post-excerpt" rows="2">${esc(p.excerpt)}</textarea>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:10px;margin-top:4px;">
+          <input type="checkbox" id="post-featured"${p.isFeatured ? " checked" : ""}>
+          <label for="post-featured" style="font-weight:600;cursor:pointer;">设为首页精选置顶文章</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 12px;">正文内容</h3>
+        <div class="editor-mode-bar">
+          <div class="mode-tabs">
+            <button class="mode-tab${state.editorMode === "markdown" ? " is-active" : ""}" data-mode="markdown" type="button">Markdown 双栏</button>
+            <button class="mode-tab${state.editorMode === "wysiwyg" ? " is-active" : ""}" data-mode="wysiwyg" type="button">富文本编辑器</button>
+          </div>
+          <div class="editor-tools">
+            <button class="tool-btn" data-fmt="h2" type="button">H2 标题</button>
+            <button class="tool-btn" data-fmt="bold" type="button">加粗</button>
+            <button class="tool-btn" data-fmt="italic" type="button">斜体</button>
+            <button class="tool-btn" data-fmt="quote" type="button">引用</button>
+            <button class="tool-btn" data-fmt="code" type="button">代码块</button>
+            <button class="tool-btn" data-fmt="image" type="button">插入图片</button>
+          </div>
+        </div>
+
+        <div id="md-editor-box" class="md-split"${state.editorMode === "markdown" ? "" : " hidden"}>
+          <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文...">${esc(p.contentMd)}</textarea>
+          <div class="md-preview" id="md-preview"></div>
+        </div>
+
+        <div id="wysiwyg-box" class="wysiwyg-wrap"${state.editorMode === "wysiwyg" ? "" : " hidden"}>
+          <div class="wysiwyg-area" id="wysiwyg-area" contenteditable="true"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">封面与扩展字段（可选）</h3>
+        <div class="grid-2">
+          <div class="field">
+            <label>封面图 URL</label>
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="post-cover" value="${esc(p.image)}" placeholder="/uploads/... 或 https://...">
+              <button class="btn" id="pick-cover-btn" type="button">选图/上传</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>封面图 Alt 描述</label>
+            <input class="input" id="post-cover-alt" value="${esc(p.imageAlt)}">
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label>封面图注</label>
+            <input class="input" id="post-hero-caption" value="${esc(p.heroCaption)}">
+          </div>
+          <div class="field">
+            <label>地点（如：日本 · 京都）</label>
+            <input class="input" id="post-place" value="${esc(p.place)}">
+          </div>
+          <div class="field">
+            <label>经纬度坐标</label>
+            <input class="input" id="post-coords" value="${esc(p.coords)}" placeholder="35°00′N 135°46′E">
+          </div>
+        </div>
+        <div class="field">
+          <label>侧边栏便签（适用于杂志手记风侧边栏）</label>
+          <div id="notes-rows">
+            ${notes
+              .map(
+                (n, idx) => `
+              <div class="kv-row" data-note-row="${idx}">
+                <input class="input note-label" value="${esc(n.label)}" placeholder="项目名（如：交通）">
+                <input class="input note-val" value="${esc(n.value)}" placeholder="说明内容">
+                <button class="btn btn-danger btn-sm remove-note-btn" type="button">删除</button>
+              </div>`
+              )
+              .join("")}
+          </div>
+          <button class="btn btn-sm" id="add-note-btn" type="button" style="align-self:flex-start;margin-top:4px;">+ 添加一条便签</button>
+        </div>
+      </div>
+    `;
+
+    const mdTextarea = document.getElementById("md-textarea");
+    const mdPreview = document.getElementById("md-preview");
+    const wysiwygArea = document.getElementById("wysiwyg-area");
+
+    function syncPreview() {
+      mdPreview.innerHTML = mdToSafeHtml(mdTextarea.value);
+    }
+
+    if (state.editorMode === "markdown") {
+      syncPreview();
+    } else {
+      wysiwygArea.innerHTML = mdToSafeHtml(p.contentMd);
+    }
+
+    mdTextarea.addEventListener("input", () => {
+      p.contentMd = mdTextarea.value;
+      syncPreview();
+    });
+
+    wysiwygArea.addEventListener("input", () => {
+      p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+    });
+
+    // Mode toggle (Markdown <-> Rich Text WYSIWYG)
+    main.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.mode;
+        if (nextMode === state.editorMode) return;
+
+        if (state.editorMode === "markdown") {
+          p.contentMd = mdTextarea.value;
+          wysiwygArea.innerHTML = mdToSafeHtml(p.contentMd);
+        } else {
+          p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+          mdTextarea.value = p.contentMd;
+          syncPreview();
+        }
+
+        state.editorMode = nextMode;
+        main.querySelectorAll("[data-mode]").forEach((b) =>
+          b.classList.toggle("is-active", b.dataset.mode === nextMode)
+        );
+        document.getElementById("md-editor-box").hidden = nextMode !== "markdown";
+        document.getElementById("wysiwyg-box").hidden = nextMode !== "wysiwyg";
+      });
+    });
+
+    // Formatting toolbar
+    function insertMarkdownSnippet(before, after = "", placeholder = "") {
+      const start = mdTextarea.selectionStart;
+      const end = mdTextarea.selectionEnd;
+      const sel = mdTextarea.value.slice(start, end) || placeholder;
+      const replacement = `${before}${sel}${after}`;
+      mdTextarea.setRangeText(replacement, start, end, "end");
+      mdTextarea.focus();
+      p.contentMd = mdTextarea.value;
+      syncPreview();
+    }
+
+    main.querySelectorAll("[data-fmt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fmt = btn.dataset.fmt;
+        if (fmt === "image") {
+          openMediaPicker((url, alt) => {
+            if (state.editorMode === "markdown") {
+              insertMarkdownSnippet(`\n![${alt || "图片"}](${url})\n`);
+            } else {
+              wysiwygArea.focus();
+              document.execCommand(
+                "insertHTML",
+                false,
+                `<p><img src="${esc(url)}" alt="${esc(alt || "图片")}"></p>`
+              );
+              p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+            }
+          });
+          return;
+        }
+
+        if (state.editorMode === "markdown") {
+          if (fmt === "h2") insertMarkdownSnippet("\n## ", "\n", "小节标题");
+          else if (fmt === "bold") insertMarkdownSnippet("**", "**", "加粗文字");
+          else if (fmt === "italic") insertMarkdownSnippet("*", "*", "斜体文字");
+          else if (fmt === "quote") insertMarkdownSnippet("\n> ", "\n", "引用内容");
+          else if (fmt === "code") insertMarkdownSnippet("\n```\n", "\n```\n", "code here");
+        } else {
+          wysiwygArea.focus();
+          if (fmt === "h2") document.execCommand("formatBlock", false, "h2");
+          else if (fmt === "bold") document.execCommand("bold");
+          else if (fmt === "italic") document.execCommand("italic");
+          else if (fmt === "quote") document.execCommand("formatBlock", false, "blockquote");
+          else if (fmt === "code") document.execCommand("formatBlock", false, "pre");
+          p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+        }
+      });
+    });
+
+    // Notes dynamic rows
+    const notesBox = document.getElementById("notes-rows");
+    function bindNoteRemoves() {
+      notesBox.querySelectorAll(".remove-note-btn").forEach((btn) => {
+        btn.onclick = () => btn.closest(".kv-row").remove();
+      });
+    }
+    bindNoteRemoves();
+
+    document.getElementById("add-note-btn").addEventListener("click", () => {
+      const row = document.createElement("div");
+      row.className = "kv-row";
+      row.innerHTML = `
+        <input class="input note-label" placeholder="项目名（如：交通）">
+        <input class="input note-val" placeholder="说明内容">
+        <button class="btn btn-danger btn-sm remove-note-btn" type="button">删除</button>
+      `;
+      notesBox.appendChild(row);
+      bindNoteRemoves();
+    });
+
+    document.getElementById("pick-cover-btn").addEventListener("click", () => {
+      openMediaPicker((url, alt) => {
+        document.getElementById("post-cover").value = url;
+        if (!document.getElementById("post-cover-alt").value && alt) {
+          document.getElementById("post-cover-alt").value = alt;
+        }
+      });
+    });
+
+    document.getElementById("back-posts-btn").addEventListener("click", () => {
+      state.tab = "posts";
+      state.editingPost = null;
+      renderApp();
+    });
+
+    document.getElementById("save-post-btn").addEventListener("click", async () => {
+      const finalMd =
+        state.editorMode === "markdown"
+          ? mdTextarea.value
+          : htmlToMd(wysiwygArea.innerHTML);
+
+      const collectedNotes = Array.from(notesBox.querySelectorAll(".kv-row"))
+        .map((row) => ({
+          label: row.querySelector(".note-label").value.trim(),
+          value: row.querySelector(".note-val").value.trim(),
+        }))
+        .filter((n) => n.label && n.value);
+
+      const payload = {
+        title: document.getElementById("post-title").value.trim(),
+        slug: document.getElementById("post-slug").value.trim(),
+        categoryId: document.getElementById("post-cat").value || null,
+        status: document.getElementById("post-status").value,
+        publishedAt: document.getElementById("post-date").value || undefined,
+        deck: document.getElementById("post-deck").value.trim(),
+        tags: document.getElementById("post-tags").value,
+        excerpt: document.getElementById("post-excerpt").value.trim(),
+        isFeatured: document.getElementById("post-featured").checked,
+        image: document.getElementById("post-cover").value.trim(),
+        imageAlt: document.getElementById("post-cover-alt").value.trim(),
+        heroCaption: document.getElementById("post-hero-caption").value.trim(),
+        place: document.getElementById("post-place").value.trim(),
+        coords: document.getElementById("post-coords").value.trim(),
+        notes: collectedNotes,
+        contentMd: finalMd,
+      };
+
+      try {
+        if (p.id) {
+          await api(`/api/admin/posts/${p.id}`, { method: "PUT", body: payload });
+          toast("文章已更新");
+        } else {
+          const res = await api("/api/admin/posts", { method: "POST", body: payload });
+          p.id = res.post.id;
+          toast("文章已创建");
+        }
+        await loadAllAdminData();
+        state.tab = "posts";
+        state.editingPost = null;
+        renderApp();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  }
+
+  /* ================== 3. Homepage Info Editor ================== */
+
+  function renderHomepageTab(main) {
+    const s = JSON.parse(JSON.stringify(state.settingsData.settings));
+    const site = s.site || {};
+    const hero = s.hero || {};
+    const sec = s.storiesSection || {};
+    const about = s.about || {};
+    const closing = s.closing || {};
+    const footer = s.footer || {};
+
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>主页与站点信息编辑</h1>
+        <button class="btn btn-primary" id="save-home-btn" type="button">保存全部设置</button>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">站点品牌与 SEO</h3>
+        <div class="grid-3">
+          <div class="field"><label>品牌主名称</label><input class="input" id="s-brandName" value="${esc(site.brandName)}"></div>
+          <div class="field"><label>品牌点缀符</label><input class="input" id="s-brandDot" value="${esc(site.brandDot)}"></div>
+          <div class="field"><label>品牌副名称</label><input class="input" id="s-brandSub" value="${esc(site.brandSub)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>网页 Title</label><input class="input" id="s-title" value="${esc(site.title)}"></div>
+          <div class="field"><label>Favicon 路径</label><input class="input" id="s-favicon" value="${esc(site.favicon)}"></div>
+        </div>
+        <div class="field"><label>站点描述（Meta Description）</label><textarea class="textarea" id="s-desc" rows="2">${esc(site.description)}</textarea></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">Hero 顶部主视觉</h3>
+        <div class="grid-2">
+          <div class="field"><label>英文 Kicker</label><input class="input" id="h-kicker" value="${esc(hero.kicker)}"></div>
+          <div class="field"><label>英文脚注</label><input class="input" id="h-footEn" value="${esc(hero.footEn)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>主标语第一行</label><input class="input" id="h-line1" value="${esc(hero.titleLine1)}"></div>
+          <div class="field"><label>主标语第二行（强调色）</label><input class="input" id="h-line2" value="${esc(hero.titleLine2)}"></div>
+        </div>
+        <div class="grid-3">
+          <div class="field"><label>右侧副文案</label><textarea class="textarea" id="h-aside" rows="2">${esc(hero.asideText)}</textarea></div>
+          <div class="field"><label>期号标签</label><input class="input" id="h-issueNo" value="${esc(hero.issueNo)}"></div>
+          <div class="field"><label>期号日期</label><input class="input" id="h-issueDate" value="${esc(hero.issueDate)}"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">文章列表区块</h3>
+        <div class="grid-3">
+          <div class="field"><label>Kicker</label><input class="input" id="sec-kicker" value="${esc(sec.kicker)}"></div>
+          <div class="field"><label>区块标题</label><input class="input" id="sec-title" value="${esc(sec.title)}"></div>
+          <div class="field"><label>精选标签文案</label><input class="input" id="sec-featTag" value="${esc(sec.featuredTag)}"></div>
+        </div>
+        <div class="field"><label>区块说明文字</label><textarea class="textarea" id="sec-desc" rows="2">${esc(sec.description)}</textarea></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">关于作者档案</h3>
+        <div class="grid-3">
+          <div class="field"><label>作者名</label><input class="input" id="a-name" value="${esc(about.name)}"></div>
+          <div class="field"><label>头衔 / 角色</label><input class="input" id="a-role" value="${esc(about.role)}"></div>
+          <div class="field"><label>印章单字（无头像时显示）</label><input class="input" id="a-stamp" value="${esc(about.stamp)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>作者头像 URL（可选）</label>
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="a-avatar" value="${esc(about.avatarUrl || "")}" placeholder="留空则展示文字印章">
+              <button class="btn" id="pick-avatar-btn" type="button">选图/上传</button>
+            </div>
+          </div>
+          <div class="field"><label>落款时间信息</label><input class="input" id="a-meta" value="${esc(about.meta)}"></div>
+        </div>
+        <div class="field"><label>导语</label><input class="input" id="a-lead" value="${esc(about.lead)}"></div>
+        <div class="field"><label>个人简介（每段以空行分隔）</label><textarea class="textarea" id="a-paras" rows="4">${esc((about.paragraphs || []).join("\n\n"))}</textarea></div>
+        <div class="grid-2">
+          <div class="field"><label>签名</label><input class="input" id="a-sig" value="${esc(about.signature)}"></div>
+          <div class="field"><label>个人名言</label><textarea class="textarea" id="a-quote" rows="2">${esc(about.quote)}</textarea></div>
+        </div>
+        <div class="field">
+          <label>作者档案条目（Key / Value）</label>
+          <div id="facts-rows">
+            ${(about.facts || [])
+              .map(
+                (f) => `
+              <div class="kv-row">
+                <input class="input fact-k" value="${esc(f.label)}" placeholder="标签（如：现居）">
+                <input class="input fact-v" value="${esc(f.value)}" placeholder="内容（如：杭州）">
+                <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
+              </div>`
+              )
+              .join("")}
+          </div>
+          <button class="btn btn-sm" id="add-fact-btn" type="button" style="align-self:flex-start;">+ 添加档案条目</button>
+        </div>
+        <div class="field">
+          <label>社交链接（名称 / URL）</label>
+          <div id="social-rows">
+            ${(about.socialLinks || [])
+              .map(
+                (l) => `
+              <div class="kv-row">
+                <input class="input soc-k" value="${esc(l.label)}" placeholder="名称（如：GitHub）">
+                <input class="input soc-v" value="${esc(l.url)}" placeholder="https://...">
+                <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
+              </div>`
+              )
+              .join("")}
+          </div>
+          <button class="btn btn-sm" id="add-social-btn" type="button" style="align-self:flex-start;">+ 添加社交链接</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;">编者按与页脚版权</h3>
+        <div class="grid-2">
+          <div class="field"><label>编者按引语</label><textarea class="textarea" id="c-quote" rows="2">${esc(closing.quote)}</textarea></div>
+          <div class="field"><label>编者按署名</label><input class="input" id="c-cite" value="${esc(closing.cite)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>页脚简介</label><textarea class="textarea" id="f-desc" rows="2">${esc(footer.description)}</textarea></div>
+          <div class="field"><label>页脚期号</label><input class="input" id="f-issue" value="${esc(footer.issue)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>版权与影像说明</label><textarea class="textarea" id="f-creditsBody" rows="2">${esc(footer.creditsBody)}</textarea></div>
+          <div class="field"><label>影像来源备注</label><textarea class="textarea" id="f-creditsLinks" rows="2">${esc(footer.creditsLinks)}</textarea></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>底部版权行</label><input class="input" id="f-copy" value="${esc(footer.copyright)}"></div>
+          <div class="field"><label>底部英文标语</label><input class="input" id="f-tagline" value="${esc(footer.tagline)}"></div>
+        </div>
+      </div>
+    `;
+
+    function bindRowDeletes(container) {
+      container.querySelectorAll(".rm-row").forEach((b) => {
+        b.onclick = () => b.closest(".kv-row").remove();
+      });
+    }
+    bindRowDeletes(main);
+
+    document.getElementById("add-fact-btn").addEventListener("click", () => {
+      const div = document.createElement("div");
+      div.className = "kv-row";
+      div.innerHTML = `<input class="input fact-k" placeholder="标签"><input class="input fact-v" placeholder="内容"><button class="btn btn-danger btn-sm rm-row" type="button">删除</button>`;
+      document.getElementById("facts-rows").appendChild(div);
+      bindRowDeletes(div);
+    });
+
+    document.getElementById("add-social-btn").addEventListener("click", () => {
+      const div = document.createElement("div");
+      div.className = "kv-row";
+      div.innerHTML = `<input class="input soc-k" placeholder="名称"><input class="input soc-v" placeholder="https://..."><button class="btn btn-danger btn-sm rm-row" type="button">删除</button>`;
+      document.getElementById("social-rows").appendChild(div);
+      bindRowDeletes(div);
+    });
+
+    document.getElementById("pick-avatar-btn").addEventListener("click", () => {
+      openMediaPicker((url) => {
+        document.getElementById("a-avatar").value = url;
+      });
+    });
+
+    document.getElementById("save-home-btn").addEventListener("click", async () => {
+      const facts = Array.from(document.querySelectorAll("#facts-rows .kv-row"))
+        .map((r) => ({
+          label: r.querySelector(".fact-k").value.trim(),
+          value: r.querySelector(".fact-v").value.trim(),
+        }))
+        .filter((f) => f.label && f.value);
+
+      const socialLinks = Array.from(document.querySelectorAll("#social-rows .kv-row"))
+        .map((r) => ({
+          label: r.querySelector(".soc-k").value.trim(),
+          url: r.querySelector(".soc-v").value.trim(),
+        }))
+        .filter((l) => l.label && l.url);
+
+      const nextSettings = {
+        site: {
+          brandName: document.getElementById("s-brandName").value.trim(),
+          brandDot: document.getElementById("s-brandDot").value,
+          brandSub: document.getElementById("s-brandSub").value.trim(),
+          title: document.getElementById("s-title").value.trim(),
+          description: document.getElementById("s-desc").value.trim(),
+          themeColor: site.themeColor || "#f6f1e7",
+          favicon: document.getElementById("s-favicon").value.trim() || "/favicon.svg",
+        },
+        hero: {
+          kicker: document.getElementById("h-kicker").value.trim(),
+          titleLine1: document.getElementById("h-line1").value.trim(),
+          titleLine2: document.getElementById("h-line2").value.trim(),
+          asideText: document.getElementById("h-aside").value.trim(),
+          issueNo: document.getElementById("h-issueNo").value.trim(),
+          issueDate: document.getElementById("h-issueDate").value.trim(),
+          footEn: document.getElementById("h-footEn").value.trim(),
+        },
+        storiesSection: {
+          kicker: document.getElementById("sec-kicker").value.trim(),
+          title: document.getElementById("sec-title").value.trim(),
+          description: document.getElementById("sec-desc").value.trim(),
+          featuredTag: document.getElementById("sec-featTag").value.trim(),
+        },
+        about: {
+          kicker: about.kicker || "About The Author",
+          title: about.title || "关于作者",
+          name: document.getElementById("a-name").value.trim(),
+          role: document.getElementById("a-role").value.trim(),
+          stamp: document.getElementById("a-stamp").value.trim(),
+          avatarUrl: document.getElementById("a-avatar").value.trim(),
+          lead: document.getElementById("a-lead").value.trim(),
+          paragraphs: document
+            .getElementById("a-paras")
+            .value.split(/\n{2,}/)
+            .map((x) => x.trim())
+            .filter(Boolean),
+          signature: document.getElementById("a-sig").value.trim(),
+          meta: document.getElementById("a-meta").value.trim(),
+          quote: document.getElementById("a-quote").value.trim(),
+          facts,
+          socialLinks,
+        },
+        closing: {
+          quote: document.getElementById("c-quote").value.trim(),
+          cite: document.getElementById("c-cite").value.trim(),
+        },
+        footer: {
+          description: document.getElementById("f-desc").value.trim(),
+          issue: document.getElementById("f-issue").value.trim(),
+          creditsTitle: footer.creditsTitle || "版权与说明",
+          creditsBody: document.getElementById("f-creditsBody").value.trim(),
+          creditsLinks: document.getElementById("f-creditsLinks").value.trim(),
+          copyright: document.getElementById("f-copy").value.trim(),
+          tagline: document.getElementById("f-tagline").value.trim(),
+        },
+      };
+
+      try {
+        state.settingsData = await api("/api/admin/settings", {
+          method: "PUT",
+          body: { settings: nextSettings },
+        });
+        toast("主页设置已保存并生效");
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  }
+
+  /* =================== 4. Templates Switcher =================== */
+
+  function renderTemplatesTab(main) {
+    const { activeTemplate, templates } = state.settingsData;
+
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>主题模板切换</h1>
+      </div>
+      <div class="tpl-grid">
+        ${templates
+          .map((t) => {
+            const active = t.id === activeTemplate;
+            return `
+            <div class="tpl-card${active ? " is-active" : ""}">
+              <div class="tpl-swatch" style="background:${esc(t.bg)};color:${esc(t.accent)};">
+                <span style="font-size:12px;font-weight:600;text-transform:uppercase;">${esc(t.englishName)}</span>
+                <strong style="font-size:20px;">${esc(t.name)}</strong>
+              </div>
+              <div class="tpl-body">
+                <div>
+                  ${active ? '<span class="badge badge-pub">当前正在使用</span>' : '<span class="badge badge-draft">可选模板</span>'}
+                </div>
+                <p style="margin:0;color:var(--a-muted);font-size:13.5px;">${esc(t.description)}</p>
+                <div class="tpl-actions">
+                  <button class="btn" data-preview-tpl="${esc(t.id)}" type="button">实时预览</button>
+                  <button class="btn btn-primary" data-apply-tpl="${esc(t.id)}" type="button"${active ? " disabled" : ""}>${active ? "已启用" : "启用模板"}</button>
+                </div>
+              </div>
+            </div>`;
+          })
+          .join("")}
+      </div>
+    `;
+
+    main.querySelectorAll("[data-preview-tpl]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tplId = btn.dataset.previewTpl;
+        const tpl = templates.find((x) => x.id === tplId);
+        const modalRoot = document.getElementById("modal-root");
+        modalRoot.innerHTML = `
+          <div class="modal-backdrop" id="preview-modal">
+            <div class="modal-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+                <strong>模板实时预览：${esc(tpl?.name || tplId)}</strong>
+                <div style="display:flex;gap:8px;">
+                  <a class="btn btn-sm" href="/?preview_template=${encodeURIComponent(tplId)}" target="_blank">新窗口打开 ↗</a>
+                  <button class="btn btn-sm" id="close-preview" type="button">关闭</button>
+                </div>
+              </div>
+              <iframe class="preview-iframe" src="/?preview_template=${encodeURIComponent(tplId)}"></iframe>
+            </div>
+          </div>
+        `;
+        document.getElementById("close-preview").onclick = () => (modalRoot.innerHTML = "");
+        document.getElementById("preview-modal").onclick = (e) => {
+          if (e.target.id === "preview-modal") modalRoot.innerHTML = "";
+        };
+      });
+    });
+
+    main.querySelectorAll("[data-apply-tpl]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tplId = btn.dataset.applyTpl;
+        state.settingsData = await api("/api/admin/settings", {
+          method: "PUT",
+          body: { activeTemplate: tplId },
+        });
+        renderApp();
+        toast("已切换博客前台模板");
+      });
+    });
+  }
+
+  /* ==================== 5. Categories Tab ==================== */
+
+  function renderCategoriesTab(main) {
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>分类管理</h1>
+      </div>
+      <div class="card">
+        <form id="add-cat-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
+          <div class="field" style="margin:0;flex:1;min-width:180px;">
+            <label>分类名称</label>
+            <input class="input" id="new-cat-name" required placeholder="例如：技术随笔">
+          </div>
+          <div class="field" style="margin:0;width:180px;">
+            <label>Slug（可选）</label>
+            <input class="input" id="new-cat-slug" placeholder="tech-notes">
+          </div>
+          <div class="field" style="margin:0;width:100px;">
+            <label>排序</label>
+            <input class="input" id="new-cat-sort" type="number" value="0">
+          </div>
+          <button class="btn btn-primary" type="submit">添加分类</button>
+        </form>
+      </div>
+
+      <div class="card table-wrap">
+        <table>
+          <thead>
+            <tr><th>名称</th><th>Slug</th><th>排序</th><th>文章数</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            ${state.categories
+              .map(
+                (c) => `
+              <tr>
+                <td><input class="input cat-name-in" data-id="${c.id}" value="${esc(c.name)}"></td>
+                <td><input class="input cat-slug-in" data-id="${c.id}" value="${esc(c.slug)}"></td>
+                <td><input class="input cat-sort-in" data-id="${c.id}" type="number" value="${c.sort_order}" style="width:80px;"></td>
+                <td>${c.post_count}</td>
+                <td>
+                  <button class="btn btn-sm" data-save-cat="${c.id}" type="button">保存</button>
+                  <button class="btn btn-sm btn-danger" data-del-cat="${c.id}" type="button">删除</button>
+                </td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    document.getElementById("add-cat-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/admin/categories", {
+          method: "POST",
+          body: {
+            name: document.getElementById("new-cat-name").value.trim(),
+            slug: document.getElementById("new-cat-slug").value.trim(),
+            sortOrder: Number(document.getElementById("new-cat-sort").value || 0),
+          },
+        });
+        await loadAllAdminData();
+        renderApp();
+        toast("分类已创建");
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    main.querySelectorAll("[data-save-cat]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.saveCat);
+        const row = btn.closest("tr");
+        try {
+          await api(`/api/admin/categories/${id}`, {
+            method: "PUT",
+            body: {
+              name: row.querySelector(".cat-name-in").value.trim(),
+              slug: row.querySelector(".cat-slug-in").value.trim(),
+              sortOrder: Number(row.querySelector(".cat-sort-in").value || 0),
+            },
+          });
+          await loadAllAdminData();
+          renderApp();
+          toast("分类已更新");
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    main.querySelectorAll("[data-del-cat]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.delCat);
+        if (!confirm("删除分类后，该分类下文章会变为「未分类」，确认删除？")) return;
+        await api(`/api/admin/categories/${id}`, { method: "DELETE" });
+        await loadAllAdminData();
+        renderApp();
+        toast("分类已删除");
+      });
+    });
+  }
+
+  /* ===================== 6. Media Library ===================== */
+
+  async function uploadImageFile(file) {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await api("/api/admin/media", { method: "POST", body: fd });
+    await loadAllAdminData();
+    return res.file;
+  }
+
+  function renderMediaTab(main) {
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>媒体图片库（${state.media.length}）</h1>
+        <label class="btn btn-primary" style="cursor:pointer;">
+          + 上传图片
+          <input type="file" id="media-upload-input" accept="image/*" hidden>
+        </label>
+      </div>
+      <div class="media-grid">
+        ${
+          state.media.length
+            ? state.media
+                .map(
+                  (m) => `
+              <div class="media-item">
+                <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
+                <div class="media-meta">
+                  <div class="media-name" title="${esc(m.original_name)}">${esc(m.original_name)}</div>
+                  <div style="color:var(--a-muted);margin-bottom:8px;">${Math.round(m.size_bytes / 1024)} KB</div>
+                  <div class="media-btns">
+                    <button class="btn btn-sm" data-copy-url="${esc(m.url)}" type="button">复制链接</button>
+                    <button class="btn btn-sm btn-danger" data-del-media="${m.id}" type="button">删除</button>
+                  </div>
+                </div>
+              </div>`
+                )
+                .join("")
+            : `<p style="color:var(--a-muted);">尚未上传任何图片，点击右上角「上传图片」添加。</p>`
+        }
+      </div>
+    `;
+
+    document.getElementById("media-upload-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        await uploadImageFile(file);
+        renderApp();
+        toast("图片上传成功");
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    main.querySelectorAll("[data-copy-url]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await navigator.clipboard?.writeText(btn.dataset.copyUrl);
+        toast("已复制图片路径：" + btn.dataset.copyUrl);
+      });
+    });
+
+    main.querySelectorAll("[data-del-media]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.delMedia);
+        if (!confirm("确定删除此图片文件吗？")) return;
+        await api(`/api/admin/media/${id}`, { method: "DELETE" });
+        await loadAllAdminData();
+        renderApp();
+        toast("图片已删除");
+      });
+    });
+  }
+
+  function openMediaPicker(onPick) {
+    const modalRoot = document.getElementById("modal-root");
+    function draw() {
+      modalRoot.innerHTML = `
+        <div class="modal-backdrop" id="media-picker-modal">
+          <div class="modal-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+              <strong>选择或上传图片</strong>
+              <div style="display:flex;gap:8px;">
+                <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+                  + 上传新图片
+                  <input type="file" id="picker-upload" accept="image/*" hidden>
+                </label>
+                <button class="btn btn-sm" id="close-picker" type="button">关闭</button>
+              </div>
+            </div>
+            <div class="media-grid">
+              ${
+                state.media.length
+                  ? state.media
+                      .map(
+                        (m) => `
+                    <div class="media-item" style="cursor:pointer;" data-pick-url="${esc(m.url)}" data-pick-alt="${esc(m.original_name)}">
+                      <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
+                      <div class="media-meta">
+                        <div class="media-name">${esc(m.original_name)}</div>
+                        <span style="color:var(--a-accent);font-weight:600;">点击选用</span>
+                      </div>
+                    </div>`
+                      )
+                      .join("")
+                  : `<p style="color:var(--a-muted);">媒体库暂无图片，请点击右上角「上传新图片」。</p>`
+              }
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById("close-picker").onclick = () => (modalRoot.innerHTML = "");
+      document.getElementById("media-picker-modal").onclick = (e) => {
+        if (e.target.id === "media-picker-modal") modalRoot.innerHTML = "";
+      };
+
+      document.getElementById("picker-upload").onchange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const uploaded = await uploadImageFile(file);
+          modalRoot.innerHTML = "";
+          onPick(uploaded.url, uploaded.original_name);
+          toast("已上传并选用图片");
+        } catch (err) {
+          toast(err.message);
+        }
+      };
+
+      modalRoot.querySelectorAll("[data-pick-url]").forEach((el) => {
+        el.onclick = () => {
+          const url = el.dataset.pickUrl;
+          const alt = el.dataset.pickAlt;
+          modalRoot.innerHTML = "";
+          onPick(url, alt);
+        };
+      });
+    }
+    draw();
+  }
+
+  /* ===================== 7. Account Tab ===================== */
+
+  function renderAccountTab(main) {
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>账号与安全</h1>
+      </div>
+      <div class="card" style="max-width:480px;">
+        <h3 style="margin:0 0 14px;">修改管理员账号与密码</h3>
+        <form id="pw-form">
+          <div class="field">
+            <label>新用户名</label>
+            <input class="input" id="acc-user" value="${esc(state.user?.username || "")}" required>
+          </div>
+          <div class="field">
+            <label>当前密码 *</label>
+            <input class="input" id="acc-cur" type="password" required>
+          </div>
+          <div class="field">
+            <label>新密码 *（至少 6 位）</label>
+            <input class="input" id="acc-new" type="password" minlength="6" required>
+          </div>
+          <button class="btn btn-primary" type="submit">更新账号密码</button>
+        </form>
+      </div>
+    `;
+
+    document.getElementById("pw-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/password", {
+          method: "PUT",
+          body: {
+            newUsername: document.getElementById("acc-user").value.trim(),
+            currentPassword: document.getElementById("acc-cur").value,
+            newPassword: document.getElementById("acc-new").value,
+          },
+        });
+        state.user = res.user;
+        renderApp();
+        toast("管理员账号与密码已更新");
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  }
+
+  /* ========================= Bootstrap ========================= */
+
+  api("/api/auth/me")
+    .then(async (res) => {
+      if (res.authenticated) {
+        state.user = res.user;
+        await loadAllAdminData();
+        renderApp();
+      } else {
+        renderLogin();
+      }
+    })
+    .catch(() => renderLogin());
+})();

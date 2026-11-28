@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-template="{{TEMPLATE_KEY}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{SITE_TITLE}}</title>
+  <meta name="description" content="{{SITE_DESCRIPTION}}">
+  <meta name="theme-color" content="{{THEME_COLOR}}">
+  <meta property="og:title" content="{{SITE_TITLE}}">
+  <meta property="og:description" content="{{SITE_DESCRIPTION}}">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="{{FAVICON}}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{TEMPLATE_CSS}}">
+</head>
+<body>
+  <div id="blog-root"></div>
+  <noscript>
+    <div style="max-width:680px;margin:64px auto;padding:0 24px;font-family:sans-serif;">
+      <p>请开启 JavaScript 以正常阅读博客内容。</p>
+    </div>
+  </noscript>
+  <script src="/vendor/marked.js"></script>
+  <script src="/vendor/purify.js"></script>
+  <script src="/shared/blog-core.js"></script>
+  {{BOOT_DATA}}
+  <script src="{{TEMPLATE_JS}}" defer></script>
+</body>
+</html>

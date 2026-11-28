@@ -1,0 +1,21 @@
+{
+  "name": "field-notes-blog",
+  "version": "1.0.0",
+  "description": "Personal blog system with multi-template switching, Markdown/WYSIWYG editor, homepage customization, and Docker Compose deployment.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "check": "node --check src/server.js src/config.js src/db/pool.js src/db/migrate.js src/db/seed.js src/middleware/auth.js src/routes/auth.js src/routes/public.js src/routes/admin.js src/routes/pages.js"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "dompurify": "^3.2.4",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "marked": "^15.0.0",
+    "multer": "^2.5.0",
+    "pg": "^8.13.1",
+    "turndown": "^7.2.0"
+  }
+}
