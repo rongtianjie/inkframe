@@ -21,7 +21,8 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${PORT:-3000}:3000"
+      # 仅绑定回环地址，由宿主机 nginx 反代对外；避免绕过 TLS 直连容器
+      - "127.0.0.1:${PORT:-3000}:3000"
     environment:
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-blog}:${POSTGRES_PASSWORD:-change_me_db_password}@postgres:5432/${POSTGRES_DB:-blog}
