@@ -1,18 +1,35 @@
 FROM node:22-alpine
 
+# 构建元数据（CI 与本地发布时通过 --build-arg 注入）
+ARG VERSION=dev
+ARG REVISION=unknown
+
+LABEL org.opencontainers.image.title="Field Notes Blog" \
+      org.opencontainers.image.description="个人博客系统（Express + PostgreSQL）：多模板切换、Markdown/富文本编辑、MCP/CLI 远程管理" \
+      org.opencontainers.image.source="https://github.com/rongtianjie/inkframe" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && npm cache clean --force
 
-COPY src ./src
-COPY public ./public
+COPY --chown=node:node src ./src
+COPY --chown=node:node public ./public
 
-RUN mkdir -p /app/uploads
+# 上传目录需对 node 用户可写；命名卷首次挂载时会继承该目录属主
+RUN mkdir -p /app/uploads && chown node:node /app/uploads
 
-ENV NODE_ENV=production
-ENV PORT=3000
+ENV NODE_ENV=production \
+    PORT=3000
+
+USER node
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT:-3000}/api/health" >/dev/null 2>&1 || exit 1
 
 CMD ["node", "src/server.js"]

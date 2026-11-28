@@ -21,7 +21,40 @@
   - 支持远程编写/局部修改/发布文章、本地 `.md`（YAML Frontmatter）与正文/封面图片自动上传重写、分类安全删除与迁移、作者信息与头像更新、主页文案调整、模板切换与预览、站点配置快照导出与恢复
 - **开箱即用**：首次启动自动初始化数据表、管理员账号、默认分类，并将原有 6 篇旅行手记导入为 Markdown 种子数据；前台保留基于 `localStorage` 的「我的收藏」功能。
 
-## Docker Compose 快速部署
+## Docker 部署
+
+镜像已发布至 [Docker Hub](https://hub.docker.com/r/johnnyrong/inkframe)：`johnnyrong/inkframe`，支持 `linux/amd64` 与 `linux/arm64` 多架构，提供 `latest`、`v1.0.0`、`sha-<commit>` 标签。
+
+### 方式一：从 Docker Hub 部署（推荐，无需源码与构建环境）
+
+1. 下载 Compose 文件与环境变量模板：
+
+```bash
+curl -O https://raw.githubusercontent.com/rongtianjie/inkframe/main/docker-compose.hub.yml
+curl -o .env.example https://raw.githubusercontent.com/rongtianjie/inkframe/main/.env.example
+cp .env.example .env
+```
+
+2. 编辑 `.env`，**以下三项为必填**（留空时 Compose 会拒绝启动）：
+   - `POSTGRES_PASSWORD`：数据库密码
+   - `ADMIN_PASSWORD`：管理员初始密码
+   - `SESSION_SECRET`：Session 签名密钥，可用 `openssl rand -hex 32` 生成
+
+3. 启动容器：
+
+```bash
+docker compose -f docker-compose.hub.yml up -d
+```
+
+4. 访问地址：
+- 前台博客：`http://localhost:3000/`
+- 管理后台：`http://localhost:3000/admin`
+
+**版本升级**：修改 `.env` 中的 `IMAGE_TAG`（默认 `v1.0.0`，也可设为 `latest` 或其他版本）后重新执行 `docker compose -f docker-compose.hub.yml up -d`；若沿用同一标签（如 `latest`）升级，请先执行 `docker compose -f docker-compose.hub.yml pull`。数据库与上传图片卷在升级过程中保持不变。
+
+**对外访问与 HTTPS**：默认仅绑定宿主机 `127.0.0.1:3000`，请通过宿主机 nginx 反向代理对外提供服务；启用 HTTPS 后建议在 `.env` 中设置 `COOKIE_SECURE=true`。
+
+### 方式二：从源码构建（开发或自定义修改）
 
 1. 复制环境变量配置并按需修改密码与密钥：
 
@@ -40,11 +73,13 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-3. 访问地址：
-- 前台博客：`http://localhost:3000/`
-- 管理后台：`http://localhost:3000/admin`
+3. 访问地址同上。
+
+> 两种方式共用同一 Compose 项目与数据卷（`pgdata`、`uploads`），可在源码构建与 Docker Hub 镜像部署之间切换而不会丢失数据。
 
 ## 常用运维命令
+
+以下命令以源码构建方式为例；从 Docker Hub 部署时请统一追加 `-f docker-compose.hub.yml`（例如 `docker compose -f docker-compose.hub.yml ps`）。
 
 ```bash
 # 查看运行状态与日志
@@ -106,3 +141,12 @@ public/templates/<template-id>/
 - **自动发现注册**：服务端会在每次请求时动态扫描 `public/templates/*/manifest.json`，文件齐全且校验通过后会自动出现在管理后台「主题模板」、`/api/site` 及 CLI/MCP 中，**无需改动服务端白名单或重启服务**。
 - **开发规范与 AI Agent 指引**：详细的 `BlogCore` API 契约、数据结构、必选/可选能力基线、Markdown 正文样式清单、最小代码骨架与自检清单请查阅 [public/templates/AGENTS.md](./public/templates/AGENTS.md)。
 - **本地检查与预览**：开发完成后可通过 `node --check public/templates/<id>/template.js && npm run check` 检查语法，并访问 `/?preview_template=<id>`（管理员登录态）或在后台「主题模板 -> 实时预览」中验证效果。
+
+## 维护者：发布新版本镜像
+
+`.github/workflows/docker-publish.yml` 会在推送 `v*` 标签时自动构建 `linux/amd64` / `linux/arm64` 多架构镜像并推送至 Docker Hub。首次使用前，请先在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中添加：
+
+- `DOCKERHUB_USERNAME`：Docker Hub 用户名
+- `DOCKERHUB_TOKEN`：Docker Hub Access Token（需 Read & Write 权限）
+
+发布流程：更新 `package.json` 中的版本号 → 提交并推送 → `git tag v1.1.0 && git push origin v1.1.0`，工作流会自动推送 `v1.1.0`、`sha-<commit>` 与 `latest` 三个标签。
