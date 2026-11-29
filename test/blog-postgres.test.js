@@ -38,6 +38,7 @@ test("isolated PostgreSQL preserves publication, former addresses, and concurren
   const existing = (await pool.query("SELECT id, slug, published_at, content_md FROM posts ORDER BY id")).rows;
   assert.ok(existing.length > 0);
   await pool.query("ALTER TABLE posts DROP COLUMN first_published_at");
+  await pool.query("DROP TABLE IF EXISTS schema_migrations, schema_meta");
   await migrate();
   await migrate();
   assert.deepEqual((await pool.query("SELECT id, slug, published_at, content_md FROM posts ORDER BY id")).rows, existing);

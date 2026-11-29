@@ -41,6 +41,8 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+      MAX_BACKUP_MB: ${MAX_BACKUP_MB:-512}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
     volumes:
       - uploads:/app/uploads
     healthcheck:

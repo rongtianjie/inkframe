@@ -39,6 +39,7 @@ const tokensRouter = require("./tokens");
 const router = express.Router();
 router.use(requireAdmin);
 router.use(require("./updates").updatesRoutes());
+router.use(require("./backup").createBackupRouter());
 router.use(tokensRouter);
 
 const TEMP_UPLOAD_DIR = path.join(config.uploadDir, TEMP_FOLDER);

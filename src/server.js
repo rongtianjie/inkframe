@@ -11,11 +11,21 @@ const { router: publicRoutes } = require("./routes/public");
 const adminRoutes = require("./routes/admin");
 const pageRoutes = require("./routes/pages");
 const { createMaintenanceMiddleware } = require("./updates/maintenance");
+const { isRestoring } = require("./services/backupService");
+const { startBackupScheduler, stopBackupScheduler } = require("./services/backupScheduler");
 
 function createApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(createMaintenanceMiddleware({ markerPath: process.env.INKFRAME_MAINTENANCE_FILE }));
+  app.use((req, res, next) => {
+    if (!isRestoring()) return next();
+    if (req.path === "/api/health" && req.method === "GET") return next();
+    return res
+      .set({ "Retry-After": "10", "Cache-Control": "no-store" })
+      .status(503)
+      .json({ error: "系统正在恢复备份，请稍后刷新重试" });
+  });
 
   app.use(express.json({ limit: "4mb" }));
   app.use(express.urlencoded({ extended: true, limit: "4mb" }));
@@ -70,9 +80,12 @@ async function start() {
   await seed();
 
   const app = createApp();
+  startBackupScheduler();
   const server = app.listen(config.port, "0.0.0.0", () => {
     console.log(`[server] Blog listening on http://0.0.0.0:${config.port}`);
   });
+  process.once("SIGTERM", stopBackupScheduler);
+  process.once("SIGINT", stopBackupScheduler);
   if (process.env.INKFRAME_MAINTENANCE_FILE) {
     process.once("SIGTERM", () => {
       const deadline = setTimeout(() => {

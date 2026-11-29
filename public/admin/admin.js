@@ -200,6 +200,7 @@
       { id: "categories", label: "分类管理" },
       { id: "media", label: "媒体图片库" },
       { id: "account", label: "账号与安全" },
+      { id: "backups", label: "备份与恢复" },
       { id: "updates", label: "系统更新" },
     ];
 
@@ -257,6 +258,7 @@
     else if (state.tab === "categories") renderCategoriesTab(main);
     else if (state.tab === "media") renderMediaTab(main);
     else if (state.tab === "account") renderAccountTab(main);
+    else if (state.tab === "backups") renderBackupsTab(main);
     else if (state.tab === "updates") renderUpdatesTab(main);
   }
 
@@ -2375,6 +2377,620 @@
         toast(err.message);
       }
     });
+  }
+
+  /* ===================== 8. Backups Tab ===================== */
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function showRestoreConfirmModal(sourceLabel, onConfirm) {
+    const modalRoot = document.getElementById("modal-root");
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="restore-confirm-modal">
+        <div class="modal-box" style="max-width:480px;">
+          <h3 style="margin:0 0 8px;color:var(--a-danger);">确认执行全量备份恢复</h3>
+          <p style="margin:0 0 12px;font-size:13.5px;line-height:1.6;">
+            即将从 <strong>${esc(sourceLabel)}</strong> 恢复数据。此操作会<strong>全量覆盖</strong>当前数据库中的文章、分类、设置、媒体记录以及 <code>uploads/</code> 目录中的所有附件（当前的 S3/WebDAV 远程配置将保留）。
+          </p>
+          <p style="margin:0 0 12px;font-size:13px;color:var(--a-muted);">
+            若备份来自旧版数据库结构，系统会在同一恢复事务中自动完成结构迁移并同步附件。
+          </p>
+          <div class="field">
+            <label>请输入确认词 <code>RESTORE</code> 以继续</label>
+            <input class="input" id="restore-confirm-input" autocomplete="off" placeholder="RESTORE">
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button class="btn" id="restore-cancel-btn" type="button">取消</button>
+            <button class="btn btn-danger" id="restore-go-btn" type="button" disabled>确认恢复</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const input = document.getElementById("restore-confirm-input");
+    const goBtn = document.getElementById("restore-go-btn");
+    const close = () => {
+      modalRoot.innerHTML = "";
+    };
+    document.getElementById("restore-cancel-btn").onclick = close;
+    document.getElementById("restore-confirm-modal").onclick = (e) => {
+      if (e.target.id === "restore-confirm-modal") close();
+    };
+    input.addEventListener("input", () => {
+      goBtn.disabled = input.value.trim() !== "RESTORE";
+    });
+    goBtn.addEventListener("click", () => {
+      if (input.value.trim() !== "RESTORE") return;
+      close();
+      onConfirm();
+    });
+    input.focus();
+  }
+
+  function renderBackupsTab(main) {
+    let statusData = null;
+    let remoteItems = [];
+    let remoteLoaded = false;
+    let remoteError = "";
+    let busy = false;
+
+    const KIND_LABELS = {
+      download: "本地下载",
+      upload: "手动上传远程",
+      scheduled: "定时自动备份",
+      restore: "备份恢复",
+    };
+
+    main.innerHTML = `
+      <div class="page-header">
+        <h1>备份与恢复</h1>
+      </div>
+      <div id="backups-content">
+        <div class="card"><p style="margin:0;color:var(--a-muted);">正在加载备份状态与数据库版本信息…</p></div>
+      </div>
+    `;
+
+    const container = document.getElementById("backups-content");
+
+    async function loadStatus() {
+      statusData = await api("/api/admin/backups/status");
+      draw();
+    }
+
+    async function loadRemoteList() {
+      if (!statusData || statusData.settings.activeProtocol === "none") {
+        remoteItems = [];
+        remoteLoaded = false;
+        remoteError = "";
+        return;
+      }
+      try {
+        const res = await api("/api/admin/backups/remote");
+        remoteItems = res.items || [];
+        remoteLoaded = true;
+        remoteError = "";
+      } catch (err) {
+        remoteItems = [];
+        remoteLoaded = true;
+        remoteError = err.message;
+      }
+    }
+
+    function readStorageFormPayload() {
+      const protocol = document.getElementById("bk-protocol")?.value || "none";
+      const s3Secret = document.getElementById("bk-s3-secret")?.value || "";
+      const davPass = document.getElementById("bk-dav-pass")?.value || "";
+      return {
+        activeProtocol: protocol,
+        protocol,
+        s3: {
+          endpoint: document.getElementById("bk-s3-endpoint")?.value.trim() || "",
+          region: document.getElementById("bk-s3-region")?.value.trim() || "us-east-1",
+          bucket: document.getElementById("bk-s3-bucket")?.value.trim() || "",
+          accessKeyId: document.getElementById("bk-s3-ak")?.value.trim() || "",
+          secretAccessKey: s3Secret,
+          prefix: document.getElementById("bk-s3-prefix")?.value.trim() || "",
+          forcePathStyle: Boolean(document.getElementById("bk-s3-pathstyle")?.checked),
+        },
+        webdav: {
+          url: document.getElementById("bk-dav-url")?.value.trim() || "",
+          username: document.getElementById("bk-dav-user")?.value.trim() || "",
+          password: davPass,
+          remotePath: document.getElementById("bk-dav-path")?.value.trim() || "/inkframe-backups",
+        },
+        scheduleEnabled: Boolean(document.getElementById("bk-sched-enabled")?.checked),
+        scheduleIntervalHours: Number(document.getElementById("bk-sched-hours")?.value || 24),
+        retentionCount: Number(document.getElementById("bk-retention")?.value ?? 7),
+      };
+    }
+
+    function toggleProtocolPanels(protocol) {
+      const s3Panel = document.getElementById("bk-s3-panel");
+      const davPanel = document.getElementById("bk-dav-panel");
+      if (s3Panel) s3Panel.style.display = protocol === "s3" ? "" : "none";
+      if (davPanel) davPanel.style.display = protocol === "webdav" ? "" : "none";
+    }
+
+    async function handleRestoreSuccess(res) {
+      const migratedMsg =
+        res.migratedSteps > 0
+          ? `恢复成功（已自动从 v${res.restoredSchemaVersion} 迁移至 v${res.currentSchemaVersion}）`
+          : `恢复成功（Schema v${res.currentSchemaVersion}，共 ${res.uploadCount} 个附件）`;
+      toast(migratedMsg);
+      if (!res.sessionValid) {
+        alert(`${migratedMsg}。由于恢复包中的管理员账号或密码与当前不同，请重新登录。`);
+        state.user = null;
+        renderLogin();
+        return;
+      }
+      await loadAllAdminData();
+      await loadStatus();
+    }
+
+    function draw() {
+      if (!statusData) return;
+      const { schema, settings, runs, maxBackupMb } = statusData;
+      const hasRemote = settings.activeProtocol !== "none";
+
+      container.innerHTML = `
+        <div class="card">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px;">
+            <div>
+              <h3 style="margin:0 0 6px;">完整备份与数据库版本状态</h3>
+              <p style="margin:0;color:var(--a-muted);font-size:13.5px;">
+                程序版本：<strong>${esc(schema.appVersion)}</strong> ·
+                数据库 Schema 版本：<strong>v${esc(schema.schemaVersion)} / 最新 v${esc(schema.latestSchemaVersion)}</strong>
+                ${settings.secretDecryptError ? ' · <span style="color:var(--a-danger);">远程密钥解密失败（可能已更换 SESSION_SECRET，请重新填写并保存）</span>' : ""}
+              </p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn btn-primary" id="bk-export-btn" type="button"${busy ? " disabled" : ""}>创建并下载备份 (.zip)</button>
+              <button class="btn" id="bk-upload-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>立即备份并上传至 ${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "远程"}</button>
+            </div>
+          </div>
+          <p style="margin:12px 0 0;color:var(--a-muted);font-size:12.5px;">
+            备份包包含全部文章、别名、分类、媒体记录、站点设置、账号与 API Token 以及 <code>uploads/</code> 附件文件，不包含当前实例的 S3/WebDAV 密钥。
+          </p>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 8px;">恢复备份</h3>
+          <p style="margin:0 0 14px;color:var(--a-muted);font-size:13px;">
+            支持直接上传本地 <code>.zip</code> 备份包，或从下方已配置的远程存储一键恢复。支持跨单版本或多版本自动迁移旧版数据库。
+          </p>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <input class="input" id="bk-restore-file" type="file" accept=".zip,application/zip" style="max-width:360px;">
+            <button class="btn btn-danger" id="bk-restore-upload-btn" type="button"${busy ? " disabled" : ""}>上传并恢复备份</button>
+            <span style="font-size:12.5px;color:var(--a-muted);">单文件上限：${esc(maxBackupMb)} MB</span>
+          </div>
+
+          <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--a-line);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+              <strong>远程备份列表（${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "未启用"}）</strong>
+              <button class="btn btn-sm" id="bk-refresh-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>刷新远程列表</button>
+            </div>
+            ${
+              !hasRemote
+                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">请先在下方配置并启用 S3 或 WebDAV 远程存储。</p>`
+                : remoteError
+                ? `<p style="margin:0;color:var(--a-danger);font-size:13px;">${esc(remoteError)}</p>`
+                : !remoteLoaded
+                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">点击「刷新远程列表」查看远端备份文件。</p>`
+                : remoteItems.length === 0
+                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">远端暂无 .zip 备份文件。</p>`
+                : `
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>文件名</th>
+                          <th>大小</th>
+                          <th>修改时间</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${remoteItems
+                          .map(
+                            (item) => `
+                            <tr>
+                              <td><code>${esc(item.filename)}</code></td>
+                              <td style="font-size:12.5px;">${esc(formatByteSize(item.sizeBytes))}</td>
+                              <td style="font-size:12.5px;">${esc(formatDateTime(item.lastModified))}</td>
+                              <td>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                                  <a class="btn btn-sm" href="/api/admin/backups/remote/download?key=${encodeURIComponent(item.remoteKey)}">下载</a>
+                                  <button class="btn btn-sm btn-danger" data-remote-restore="${esc(item.remoteKey)}" data-remote-name="${esc(item.filename)}" type="button"${busy ? " disabled" : ""}>恢复</button>
+                                  <button class="btn btn-sm" data-remote-delete="${esc(item.remoteKey)}" type="button"${busy ? " disabled" : ""}>删除</button>
+                                </div>
+                              </td>
+                            </tr>`
+                          )
+                          .join("")}
+                      </tbody>
+                    </table>
+                  </div>`
+            }
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 12px;">远程存储协议与定时备份设置</h3>
+          <form id="bk-settings-form">
+            <div class="grid-3">
+              <div class="field">
+                <label>启用的远程协议</label>
+                <select class="select" id="bk-protocol">
+                  <option value="none"${settings.activeProtocol === "none" ? " selected" : ""}>不启用</option>
+                  <option value="s3"${settings.activeProtocol === "s3" ? " selected" : ""}>S3 兼容存储 (AWS / R2 / MinIO / OSS)</option>
+                  <option value="webdav"${settings.activeProtocol === "webdav" ? " selected" : ""}>WebDAV (Nextcloud / Alist / 坚果云)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>定时备份间隔（小时）</label>
+                <input class="input" id="bk-sched-hours" type="number" min="1" max="8760" value="${esc(settings.scheduleIntervalHours)}">
+              </div>
+              <div class="field">
+                <label>远程保留份数（0 = 不自动清理）</label>
+                <input class="input" id="bk-retention" type="number" min="0" max="365" value="${esc(settings.retentionCount)}">
+              </div>
+            </div>
+
+            <div id="bk-s3-panel" style="display:${settings.activeProtocol === "s3" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
+              <div class="grid-2">
+                <div class="field">
+                  <label>Endpoint URL *</label>
+                  <input class="input" id="bk-s3-endpoint" value="${esc(settings.s3.endpoint)}" placeholder="https://s3.us-east-1.amazonaws.com">
+                </div>
+                <div class="field">
+                  <label>Region</label>
+                  <input class="input" id="bk-s3-region" value="${esc(settings.s3.region)}" placeholder="us-east-1 或 auto">
+                </div>
+                <div class="field">
+                  <label>Bucket *</label>
+                  <input class="input" id="bk-s3-bucket" value="${esc(settings.s3.bucket)}" placeholder="my-blog-backups">
+                </div>
+                <div class="field">
+                  <label>对象路径前缀 (Prefix)</label>
+                  <input class="input" id="bk-s3-prefix" value="${esc(settings.s3.prefix)}" placeholder="inkframe-backups/">
+                </div>
+                <div class="field">
+                  <label>Access Key ID *</label>
+                  <input class="input" id="bk-s3-ak" value="${esc(settings.s3.accessKeyId)}" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label>Secret Access Key ${settings.s3.hasSecretKey ? "（已加密保存，留空则保留原密钥）" : "*"}</label>
+                  <input class="input" id="bk-s3-secret" type="password" autocomplete="new-password" placeholder="${settings.s3.hasSecretKey ? "••••••••（留空不变）" : "输入 Secret Access Key"}">
+                </div>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+                <input type="checkbox" id="bk-s3-pathstyle"${settings.s3.forcePathStyle ? " checked" : ""}>
+                使用 Path-Style 寻址（MinIO 或部分自建 S3 服务需勾选）
+              </label>
+            </div>
+
+            <div id="bk-dav-panel" style="display:${settings.activeProtocol === "webdav" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
+              <div class="grid-2">
+                <div class="field">
+                  <label>WebDAV 服务地址 (URL) *</label>
+                  <input class="input" id="bk-dav-url" value="${esc(settings.webdav.url)}" placeholder="https://dav.example.com/dav">
+                </div>
+                <div class="field">
+                  <label>远程存储目录</label>
+                  <input class="input" id="bk-dav-path" value="${esc(settings.webdav.remotePath)}" placeholder="/inkframe-backups">
+                </div>
+                <div class="field">
+                  <label>用户名 *</label>
+                  <input class="input" id="bk-dav-user" value="${esc(settings.webdav.username)}" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label>密码 / 应用专用密码 ${settings.webdav.hasPassword ? "（已加密保存，留空则保留原密码）" : "*"}</label>
+                  <input class="input" id="bk-dav-pass" type="password" autocomplete="new-password" placeholder="${settings.webdav.hasPassword ? "••••••••（留空不变）" : "输入密码"}">
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:10px;padding-top:14px;border-top:1px solid var(--a-line);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+              <div>
+                <label style="display:inline-flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+                  <input type="checkbox" id="bk-sched-enabled"${settings.scheduleEnabled ? " checked" : ""}>
+                  启用定时自动备份并上传至当前启用的远程存储
+                </label>
+                ${
+                  settings.lastScheduledAt
+                    ? `<div style="font-size:12px;color:var(--a-muted);margin-top:4px;">上次定时备份：${esc(formatDateTime(settings.lastScheduledAt))}（${esc(settings.lastScheduledStatus || "未知")}${settings.lastScheduledError ? `：${esc(settings.lastScheduledError)}` : ""}）</div>`
+                    : ""
+                }
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn" id="bk-test-btn" type="button"${busy ? " disabled" : ""}>测试连接</button>
+                <button class="btn btn-primary" id="bk-save-btn" type="submit"${busy ? " disabled" : ""}>保存配置</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin:0 0 12px;">最近备份与恢复记录</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>类型</th>
+                    <th>文件名</th>
+                    <th>版本</th>
+                    <th>状态</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    runs.length
+                      ? runs
+                          .map(
+                            (r) => `
+                            <tr>
+                              <td>${esc(KIND_LABELS[r.kind] || r.kind)}<div style="font-size:11.5px;color:var(--a-muted);">${esc(r.protocol)}</div></td>
+                              <td><code style="font-size:12px;">${esc(r.filename || "—")}</code><div style="font-size:11.5px;color:var(--a-muted);">${esc(formatByteSize(r.size_bytes))}</div></td>
+                              <td style="font-size:12.5px;">v${esc(r.schema_version || 0)}</td>
+                              <td>
+                                <span class="badge ${r.status === "succeeded" ? "badge-pub" : "badge-draft"}">${r.status === "succeeded" ? "成功" : "失败"}</span>
+                                ${r.error ? `<div style="font-size:11.5px;color:var(--a-danger);margin-top:2px;">${esc(r.error)}</div>` : ""}
+                              </td>
+                              <td style="font-size:12px;">${esc(formatDateTime(r.created_at))}</td>
+                            </tr>`
+                          )
+                          .join("")
+                      : `<tr><td colspan="5" style="color:var(--a-muted);">暂无记录</td></tr>`
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 style="margin:0 0 12px;">数据库结构迁移历史</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>版本</th>
+                    <th>迁移脚本</th>
+                    <th>程序版本</th>
+                    <th>耗时</th>
+                    <th>执行时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    schema.migrations?.length
+                      ? schema.migrations
+                          .map(
+                            (m) => `
+                            <tr>
+                              <td><strong>v${esc(m.version)}</strong></td>
+                              <td><code>${esc(m.name)}</code></td>
+                              <td style="font-size:12.5px;">${esc(m.app_version)}</td>
+                              <td style="font-size:12.5px;">${esc(m.duration_ms)} ms</td>
+                              <td style="font-size:12px;">${esc(formatDateTime(m.applied_at))}</td>
+                            </tr>`
+                          )
+                          .join("")
+                      : `<tr><td colspan="5" style="color:var(--a-muted);">暂无迁移记录</td></tr>`
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById("bk-protocol").addEventListener("change", (e) => {
+        toggleProtocolPanels(e.target.value);
+      });
+
+      document.getElementById("bk-export-btn").addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        draw();
+        try {
+          const res = await fetch("/api/admin/backups/export", { method: "POST" });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || `备份导出失败 (${res.status})`);
+          }
+          const disp = res.headers.get("Content-Disposition") || "";
+          const match = /filename="([^"]+)"/.exec(disp);
+          const filename = match ? match[1] : `inkframe-backup-${Date.now()}.zip`;
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          toast("备份已创建并开始下载");
+          await loadStatus();
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          busy = false;
+          draw();
+        }
+      });
+
+      document.getElementById("bk-upload-remote-btn").addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        draw();
+        try {
+          const res = await api("/api/admin/backups/upload", {
+            method: "POST",
+            body: { applyRetention: false },
+          });
+          toast(`已备份并上传至远程：${res.result.filename}`);
+          await loadRemoteList();
+          await loadStatus();
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          busy = false;
+          draw();
+        }
+      });
+
+      document.getElementById("bk-refresh-remote-btn").addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        draw();
+        try {
+          await loadRemoteList();
+        } finally {
+          busy = false;
+          draw();
+        }
+      });
+
+      document.getElementById("bk-restore-upload-btn").addEventListener("click", () => {
+        const fileInput = document.getElementById("bk-restore-file");
+        const file = fileInput?.files?.[0];
+        if (!file) {
+          toast("请先选择要恢复的 .zip 备份文件");
+          return;
+        }
+        showRestoreConfirmModal(file.name, async () => {
+          busy = true;
+          draw();
+          try {
+            const form = new FormData();
+            form.append("confirmText", "RESTORE");
+            form.append("file", file);
+            const res = await api("/api/admin/backups/restore", {
+              method: "POST",
+              body: form,
+            });
+            await handleRestoreSuccess(res);
+          } catch (err) {
+            toast(err.message);
+            await loadStatus().catch(() => {});
+          } finally {
+            busy = false;
+            draw();
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-remote-restore]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.remoteRestore;
+          const name = btn.dataset.remoteName || key;
+          showRestoreConfirmModal(`远程备份 ${name}`, async () => {
+            busy = true;
+            draw();
+            try {
+              const res = await api("/api/admin/backups/remote/restore", {
+                method: "POST",
+                body: { key, confirmText: "RESTORE" },
+              });
+              await handleRestoreSuccess(res);
+            } catch (err) {
+              toast(err.message);
+              await loadStatus().catch(() => {});
+            } finally {
+              busy = false;
+              draw();
+            }
+          });
+        });
+      });
+
+      container.querySelectorAll("[data-remote-delete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const key = btn.dataset.remoteDelete;
+          if (!confirm(`确认从远程存储删除备份 ${key}？`)) return;
+          busy = true;
+          draw();
+          try {
+            await api(`/api/admin/backups/remote?key=${encodeURIComponent(key)}`, {
+              method: "DELETE",
+            });
+            toast("已删除远程备份");
+            await loadRemoteList();
+          } catch (err) {
+            toast(err.message);
+          } finally {
+            busy = false;
+            draw();
+          }
+        });
+      });
+
+      document.getElementById("bk-test-btn").addEventListener("click", async () => {
+        if (busy) return;
+        const payload = readStorageFormPayload();
+        busy = true;
+        draw();
+        try {
+          const res = await api("/api/admin/backups/test", {
+            method: "POST",
+            body: payload,
+          });
+          toast(`${res.protocol.toUpperCase()} 连接测试成功`);
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          busy = false;
+          draw();
+        }
+      });
+
+      document.getElementById("bk-settings-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        const payload = readStorageFormPayload();
+        busy = true;
+        draw();
+        try {
+          await api("/api/admin/backups/settings", {
+            method: "PUT",
+            body: payload,
+          });
+          toast("备份与远程存储配置已保存");
+          await loadStatus();
+          if (statusData?.settings?.activeProtocol !== "none") {
+            await loadRemoteList();
+          } else {
+            remoteItems = [];
+            remoteLoaded = false;
+            remoteError = "";
+          }
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          busy = false;
+          draw();
+        }
+      });
+    }
+
+    loadStatus()
+      .then(async () => {
+        if (statusData?.settings?.activeProtocol !== "none") {
+          await loadRemoteList();
+          draw();
+        }
+      })
+      .catch((err) => {
+        container.innerHTML = `<div class="card"><p style="margin:0;color:var(--a-danger);">加载备份状态失败：${esc(err.message)}</p></div>`;
+      });
   }
 
   /* ========================= Bootstrap ========================= */

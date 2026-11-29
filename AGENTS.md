@@ -23,7 +23,7 @@ Name tests `*.test.js` and use `node:test` with `node:assert/strict`. No coverag
 
 ## Database Upgrades
 
-For every PostgreSQL schema change, document the supported upgrade paths and include a migration that preserves all existing data. Plan the migration order, any data backfill, and recovery if it fails. Verify the migration against a populated database from each supported prior version. Check that existing records and relationships survive, and that rerunning the startup migration is safe.
+For every PostgreSQL schema change, document the supported upgrade paths (see `docs/database-migrations.md`) and include a numbered migration in `src/db/migrations/` that preserves all existing data. Plan the migration order, any data backfill, and recovery if it fails. Verify the migration against a populated database from each supported prior version. Check that existing records and relationships survive, and that rerunning the startup migration is safe.
 
 ## Commits and Pull Requests
 

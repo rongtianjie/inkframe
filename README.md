@@ -16,6 +16,8 @@
   - **Markdown 双栏编辑器** 与 **富文本所见即所得编辑器** 自由切换
   - 主页信息全量配置（品牌名、Hero 标语、关于作者档案与头像、编者按、页脚版权）
   - 本地图片上传与媒体库管理（持久化至 Docker Volume）
+  - **完整备份与远程容灾（后台「备份与恢复」）**：支持一键生成包含全部数据库数据与 `uploads/` 附件的 `.zip` 备份并网页下载；支持配置 **S3 兼容存储**（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS 等）或 **WebDAV**（Nextcloud / Alist / 坚果云等）上传备份、测试连接、浏览/下载/一键恢复远程备份，并支持开启定时自动备份与远程保留份数清理
+  - **版本化数据库结构迁移**：数据库内记录 `schema_version` 与 `app_version`，服务启动或恢复旧版 `.zip` 备份时自动识别并跨单版本/多版本迁移旧库结构；若检测到数据库版本高于程序版本则拒绝启动以保护数据安全
 - **本地 AI Agent 远程管理（MCP Server + CLI）**：
   - 仓库内置零额外依赖的 stdio MCP Server（`cli/mcp.js`）与命令行工具（`cli/index.js`），支持多环境配置（`~/.config/field-notes/config.json`）
   - 支持远程编写/局部修改/发布文章、本地 `.md`（YAML Frontmatter）与正文/封面图片自动上传重写、分类安全删除与迁移、作者信息与头像更新、主页文案调整、模板切换与预览、站点配置快照导出与恢复
@@ -234,5 +236,16 @@ inkframe_compose exec updater node updater/server.js recover YOUR_JOB_ID
 执行 `inkframe_compose logs updater` 查看任务 ID，并替换命令中的 `YOUR_JOB_ID`。可以用 `inkframe_compose exec updater ls -l /backups` 列出备份，或用 `inkframe_compose cp updater:/backups/YOUR_JOB_ID ./backup-YOUR_JOB_ID` 将一个备份复制出容器。备份包含应用数据，限制访问。待确认升级及恢复均已结束后，可清理不再需要的历史快照。清理时保留最近一次可用备份和任何待恢复任务引用的备份。
 
 开发环境可运行 `bash test/fixtures/updater/compose-test.sh` 演练升级和恢复。脚本启动独立 Compose 项目和临时本地镜像仓库，结束后清理测试资源。
+
+## 后台完整备份、远程上传与版本化迁移
+
+登录管理后台 `/admin` → **「备份与恢复」** 可直接管理站点全量备份与跨版本恢复（相关路由仅限管理员网页会话同源访问，禁止 API Token 调用）：
+
+1. **导出与本地恢复**：点击「创建并下载备份 (.zip)」会生成包含 `manifest.json`、完整数据库逻辑导出 `database.json` 及 `uploads/` 附件的便携式 `.zip` 包；上传本地 `.zip` 包并输入确认词 `RESTORE` 即可全量恢复。若站点通过 Nginx 反向代理暴露，需将 `client_max_body_size` 调整至不小于 `MAX_BACKUP_MB`（默认 `512` MB）。
+2. **S3 / WebDAV 远程存储**：
+   - 在后台配置 S3 兼容存储（Endpoint、Region、Bucket、Access Key、Secret Key、前缀与 Path-Style 开关）或 WebDAV（服务地址、用户名、密码与远程目录），支持先「测试连接」再保存。
+   - 远程密钥会使用由 `BACKUP_ENCRYPTION_KEY`（未配置时默认基于 `SESSION_SECRET`）派生的 AES-256-GCM 密钥加密落库，不向公开接口暴露，也不会被打包进导出的备份文件中。
+   - 支持一键上传至远程、查看远程备份列表、从远程下载或一键恢复、以及按小时间隔定时自动上传并清理超出保留份数的旧备份。
+3. **数据库结构迁移**：详见 [数据库结构版本管理与迁移说明](./docs/database-migrations.md)。
 
 发布方可以在工作流中为已验证的来源版本声明 `UPGRADE_COMPATIBLE_FROM` 和 `UPGRADE_COMPATIBLE_THROUGH`（包含两端），或用 `UPGRADE_COMPATIBILITY=incompatible` 明确标记已知不兼容版本。变量会写入镜像标签，发布前应为该版本重新核对；缺失或不适用时由 Admin 进行额外风险确认。
