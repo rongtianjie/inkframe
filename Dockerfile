@@ -29,7 +29,8 @@ COPY --chown=node:node public ./public
 RUN mkdir -p /app/uploads && chown node:node /app/uploads
 
 ENV NODE_ENV=production \
-    PORT=3100
+    PORT=3100 \
+    BUILD_VERSION="${VERSION}"
 
 USER node
 

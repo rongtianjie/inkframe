@@ -32,19 +32,29 @@ function createApp() {
   app.use(cookieParser());
 
   // Serve self-hosted frontend vendor libraries without relying on external CDNs
-  app.get("/vendor/marked.js", (req, res) => {
-    res.sendFile(path.join(config.rootDir, "node_modules/marked/lib/marked.umd.js"));
-  });
-  app.get("/vendor/turndown.js", (req, res) => {
-    res.sendFile(path.join(config.rootDir, "node_modules/turndown/dist/turndown.js"));
-  });
-  app.get("/vendor/purify.js", (req, res) => {
-    res.sendFile(path.join(config.rootDir, "node_modules/dompurify/dist/purify.min.js"));
-  });
+  const vendorAssets = {
+    "/vendor/marked.js": "node_modules/marked/lib/marked.umd.js",
+    "/vendor/turndown.js": "node_modules/turndown/dist/turndown.js",
+    "/vendor/purify.js": "node_modules/dompurify/dist/purify.min.js",
+  };
+  for (const [routePath, relPath] of Object.entries(vendorAssets)) {
+    const absPath = path.join(config.rootDir, relPath);
+    app.get(routePath, (req, res) => {
+      res.sendFile(absPath, { maxAge: "1h" });
+    });
+  }
 
   // Ensure uploads dir exists and serve uploaded media
   fs.mkdirSync(config.uploadDir, { recursive: true });
   app.use("/uploads", express.static(config.uploadDir, { maxAge: "7d" }));
+
+  // Prevent serving raw HTML templates with unreplaced {{...}} placeholders directly
+  app.get("/index.html", (req, res) => {
+    res.set("Cache-Control", "no-cache").redirect(302, "/");
+  });
+  app.get("/admin/index.html", (req, res) => {
+    res.set("Cache-Control", "no-cache").redirect(302, "/admin");
+  });
 
   // Serve static public assets (avoid auto-serving raw public/index.html)
   app.use(

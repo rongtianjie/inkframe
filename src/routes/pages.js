@@ -16,9 +16,34 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-router.get(["/admin", "/admin/*"], (req, res) => {
-  res.sendFile(path.join(config.publicDir, "admin", "index.html"));
-});
+function getAssetVersion() {
+  return encodeURIComponent(config.appVersion || "1.0.0");
+}
+
+function appendAssetVersion(url, version = getAssetVersion()) {
+  const raw = String(url || "").trim();
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || /[?&]v=/.test(raw)) {
+    return raw;
+  }
+  return `${raw}${raw.includes("?") ? "&" : "?"}v=${version}`;
+}
+
+function renderHtmlTemplate(filePath, values) {
+  return fs.readFileSync(filePath, "utf8").replace(
+    /\{\{([A-Z_]+)\}\}/g,
+    (placeholder, key) => values[key] ?? placeholder
+  );
+}
+
+function renderAdminShell(req, res) {
+  const html = renderHtmlTemplate(path.join(config.publicDir, "admin", "index.html"), {
+    ASSET_VERSION: getAssetVersion(),
+  });
+  res.set("Cache-Control", "no-cache");
+  res.type("html").send(html);
+}
+
+router.get(["/admin", "/admin/*"], renderAdminShell);
 
 async function renderBlogShell(req, res, next) {
   try {
@@ -67,6 +92,8 @@ async function renderBlogShell(req, res, next) {
       res.set("Cache-Control", "private, no-store");
       res.set("X-Robots-Tag", "noindex, nofollow");
       res.set("Referrer-Policy", "no-referrer");
+    } else {
+      res.set("Cache-Control", "no-cache");
     }
     if (slug && !post) {
       res.set("Cache-Control", "no-store");
@@ -97,23 +124,21 @@ async function renderBlogShell(req, res, next) {
       }
     }
 
+    const assetVersion = getAssetVersion();
     const values = {
+      ASSET_VERSION: assetVersion,
       SITE_TITLE: escapeHtml(title),
       SITE_DESCRIPTION: escapeHtml(description),
       OG_TYPE: post ? "article" : "website",
       OG_IMAGE: imageTag,
       THEME_COLOR: escapeHtml(siteMeta.themeColor || "#f6f1e7"),
-      FAVICON: escapeHtml(siteMeta.favicon || "/favicon.svg"),
+      FAVICON: escapeHtml(appendAssetVersion(siteMeta.favicon || "/favicon.svg", assetVersion)),
       TEMPLATE_KEY: tpl,
-      TEMPLATE_CSS: `/templates/${tpl}/template.css`,
-      TEMPLATE_JS: `/templates/${tpl}/template.js`,
+      TEMPLATE_CSS: appendAssetVersion(`/templates/${tpl}/template.css`, assetVersion),
+      TEMPLATE_JS: appendAssetVersion(`/templates/${tpl}/template.js`, assetVersion),
       BOOT_DATA: `<script>window.__BLOG_BOOT__ = ${JSON.stringify(siteData).replace(/</g, "\\u003c")};</script>`,
     };
-    const templatePath = path.join(config.publicDir, "index.html");
-    const html = fs.readFileSync(templatePath, "utf8").replace(
-      /\{\{([A-Z_]+)\}\}/g,
-      (placeholder, key) => values[key] ?? placeholder
-    );
+    const html = renderHtmlTemplate(path.join(config.publicDir, "index.html"), values);
 
     res.type("html").send(html);
   } catch (err) {

@@ -5,8 +5,13 @@ require("dotenv").config();
 const ROOT_DIR = path.resolve(__dirname, "..");
 const pkg = require(path.join(ROOT_DIR, "package.json"));
 
+const buildVersion =
+  process.env.BUILD_VERSION && process.env.BUILD_VERSION !== "dev"
+    ? process.env.BUILD_VERSION.replace(/^v(?=\d)/, "").trim()
+    : "";
+
 const config = {
-  appVersion: (process.env.APP_VERSION || pkg.version || "1.0.0").trim(),
+  appVersion: (process.env.APP_VERSION || buildVersion || pkg.version || "1.0.0").trim(),
   port: Number(process.env.PORT || 3100),
   databaseUrl:
     process.env.DATABASE_URL ||
