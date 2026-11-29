@@ -27,4 +27,13 @@ For every PostgreSQL schema change, document the supported upgrade paths (see `d
 
 ## Commits and Pull Requests
 
-Use short, imperative subjects. History includes plain subjects and scoped Conventional Commits, such as `feat(admin): add editor scroll sync`. In pull requests, summarize the change, report verification, link related issues when available, and include screenshots for visible UI changes. Keep `.env` and credentials out of commits.
+Automatically commit code changes grouped by feature or logical change once each self-contained unit of work is complete and verified; avoid bundling unrelated edits into a single commit and stage only the files belonging to that change. Use short, imperative subjects, and include a concise commit message body summarizing what changed (for example, brief bullet points or a short paragraph outlining the key changes and purpose). History includes plain subjects and scoped Conventional Commits, such as `feat(admin): add editor scroll sync`. In pull requests, summarize the change, report verification, link related issues when available, and include screenshots for visible UI changes. Keep `.env` and credentials out of commits.
+
+## Versioning and Releases
+
+Follow Semantic Versioning (`MAJOR.MINOR.PATCH`) with no leading zeros:
+- Increment `MAJOR` for breaking changes or incompatible upgrade paths.
+- Increment `MINOR` for backward-compatible new features or enhancements.
+- Increment `PATCH` for backward-compatible bug fixes, security fixes, and minor maintenance.
+
+Keep version formats consistent across artifacts: use `X.Y.Z` in `package.json` (for example, `1.2.0`) and `vX.Y.Z` for Git release tags and Docker release tags (matching `^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`, as required by `updater/releases.js` and `.github/workflows/docker-publish.yml`). Avoid pre-release suffixes on stable release tags, and update `package.json` to match before creating a `vX.Y.Z` tag.
