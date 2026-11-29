@@ -4,7 +4,7 @@ require("dotenv").config();
 const ROOT_DIR = path.resolve(__dirname, "..");
 
 const config = {
-  port: Number(process.env.PORT || 3000),
+  port: Number(process.env.PORT || 3100),
   databaseUrl:
     process.env.DATABASE_URL ||
     "postgresql://blog:change_me_db_password@localhost:5432/blog",

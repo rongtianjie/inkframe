@@ -31,7 +31,7 @@
 node cli/index.js profile add prod --url https://your-blog.example.com --token fn_xxx
 
 # 如需同时管理本地 Docker 调试环境
-node cli/index.js profile add local --url http://localhost:3000 --token fn_yyy
+node cli/index.js profile add local --url http://localhost:3100 --token fn_yyy
 
 # 在环境间切换
 node cli/index.js profile use prod

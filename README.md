@@ -23,36 +23,97 @@
 
 ## Docker 部署
 
-镜像已发布至 [Docker Hub](https://hub.docker.com/r/johnnyrong/inkframe)：`johnnyrong/inkframe`，支持 `linux/amd64` 与 `linux/arm64` 多架构，提供 `latest`、`v1.0.0`、`sha-<commit>` 标签。
+| 镜像 | 用途 | 部署示例 |
+| --- | --- | --- |
+| [`johnnyrong/inkframe`](https://hub.docker.com/r/johnnyrong/inkframe) | 博客和管理后台 | `johnnyrong/inkframe:v1.1.0` |
+| [`johnnyrong/inkframe-updater`](https://hub.docker.com/r/johnnyrong/inkframe-updater) | 后台查版、备份、升级和恢复 | `johnnyrong/inkframe-updater:v1.1.0` |
+
+两个镜像均支持 `linux/amd64` 和 `linux/arm64`，也可使用 `latest` 标签。下面固定使用 `v1.1.0`，便于复现部署。PostgreSQL 由同一 Compose 项目启动，数据和上传文件分别保存在 `pgdata` 和 `uploads` 命名卷中。
 
 ### 方式一：从 Docker Hub 部署（推荐，无需源码与构建环境）
 
-1. 下载 Compose 文件与环境变量模板：
+准备已运行 Docker Engine 并安装 Compose 插件的宿主机。启用更新器时，Docker Engine 需提供 Compose 文件中挂载的 `/var/run/docker.sock`。
+
+#### 下载部署文件
+
+在宿主机选一个持久的部署目录。以下示例使用 `/opt/inkframe`，请先为部署账号准备目录写权限。下载地址固定到发布 `v1.1.0` 时的源码提交。
 
 ```bash
-curl -O https://raw.githubusercontent.com/rongtianjie/inkframe/main/docker-compose.hub.yml
-curl -o .env.example https://raw.githubusercontent.com/rongtianjie/inkframe/main/.env.example
-cp .env.example .env
+mkdir -p /opt/inkframe
+cd /opt/inkframe
+release_source='https://raw.githubusercontent.com/rongtianjie/inkframe/308707b06f046a0ceb7580fef6a398fc02a62752'
+curl -fsSLO "$release_source/docker-compose.hub.yml"
+curl -fsSLO "$release_source/docker-compose.updater.yml"
+curl -fsSLO "$release_source/.env.example"
+test -f .env || (umask 077 && cp .env.example .env)
 ```
 
-2. 编辑 `.env`，**以下三项为必填**（留空时 Compose 会拒绝启动）：
-   - `POSTGRES_PASSWORD`：数据库密码
-   - `ADMIN_PASSWORD`：管理员初始密码
-   - `SESSION_SECRET`：Session 签名密钥，可用 `openssl rand -hex 32` 生成
+#### 配置应用和更新器
 
-3. 启动容器：
+编辑 `.env`，填入 `POSTGRES_PASSWORD`、`ADMIN_PASSWORD` 和 `SESSION_SECRET`。数据库密码会拼入连接 URL，可用 `openssl rand -hex 32` 生成。会话密钥也可用该命令另行生成。`ADMIN_USERNAME` 默认是 `admin`，初始管理员账号仅在首次初始化时创建。
+
+在同一个 `.env` 中设置以下变量。已有部署请先用 `docker compose ls` 核对项目名并沿用它，同时保留原数据库名、用户名和密码。
+
+```dotenv
+COMPOSE_PROJECT_NAME=inkframe
+PORT=3100
+IMAGE_TAG=v1.1.0
+UPDATER_TAG=v1.1.0
+UPDATE_DEPLOY_DIR=/opt/inkframe
+UPDATE_ADMIN_ORIGIN=http://localhost:3100
+UPDATE_INTERNAL_TOKEN=
+UPDATE_CHECK_INTERVAL_MINUTES=360
+```
+
+- `UPDATE_DEPLOY_DIR` 填写部署目录的宿主机绝对路径。更新器需要在该目录的 `.inkframe-update/` 下写入镜像配置。
+- `UPDATE_ADMIN_ORIGIN` 填写浏览器访问后台时使用的协议、主机和端口，省略路径和末尾斜杠。例如 `https://blog.example.com`。修改宿主机 `PORT` 时同步调整本地地址。
+- `UPDATE_INTERNAL_TOKEN` 填写 `openssl rand -hex 32` 的输出。更新器通过内部网络接收应用请求，并通过挂载的 Docker socket 管理当前部署。
+
+#### 拉取镜像并启动
+
+在部署目录执行以下命令。后续使用 `inkframe_compose` 的命令也在该目录执行，打开新终端时重新定义函数。
 
 ```bash
-docker compose -f docker-compose.hub.yml up -d
+mkdir -p .inkframe-update
+test -f .inkframe-update/image.yml || printf 'services: {}\n' > .inkframe-update/image.yml
+
+inkframe_compose() {
+  docker compose -f docker-compose.hub.yml -f docker-compose.updater.yml \
+    -f .inkframe-update/image.yml --profile updates "$@"
+}
+
+inkframe_compose config --quiet
+inkframe_compose pull
+inkframe_compose up -d --wait
+inkframe_compose ps
+curl -fsS http://localhost:3100/api/health
 ```
 
-4. 访问地址：
-- 前台博客：`http://localhost:3000/`
-- 管理后台：`http://localhost:3000/admin`
+打开 `http://localhost:3100/` 访问博客。登录 `http://localhost:3100/admin` 后，进入「系统更新」确认更新器可用。查看日志可运行 `inkframe_compose logs -f app updater`。
 
-**版本升级**：修改 `.env` 中的 `IMAGE_TAG`（默认 `v1.0.0`，也可设为 `latest` 或其他版本）后重新执行 `docker compose -f docker-compose.hub.yml up -d`；若沿用同一标签（如 `latest`）升级，请先执行 `docker compose -f docker-compose.hub.yml pull`。数据库与上传图片卷在升级过程中保持不变。
+本示例通过 `PORT=3100` 将宿主机监听地址设为 `127.0.0.1:3100`，下载的发布版 Compose 文件仍使用其对应的容器内端口。对外提供服务时，将宿主机上的 HTTPS 反向代理指向该地址，转发 `Host` 和 `X-Forwarded-Proto` 请求头，并在 `.env` 中设置 `COOKIE_SECURE=true` 及实际 HTTPS 来源 `UPDATE_ADMIN_ORIGIN`。
 
-**对外访问与 HTTPS**：默认仅绑定宿主机 `127.0.0.1:3000`，请通过宿主机 nginx 反向代理对外提供服务；启用 HTTPS 后建议在 `.env` 中设置 `COOKIE_SECURE=true`。
+#### 仅部署博客与手动升级
+
+只部署博客时，配置应用所需变量、`PORT=3100` 和 `IMAGE_TAG`，使用 `docker compose -f docker-compose.hub.yml pull` 和 `docker compose -f docker-compose.hub.yml up -d --wait`。
+
+已有 `v1.0.0` 部署时，在原目录下载部署文件，保留原 `.env` 和 Compose 项目名。升级前暂停应用写入并备份 PostgreSQL 和上传目录。以下命令适用于尚未启用更新器的 Docker Hub 部署，先用原有镜像配置执行备份。
+
+```bash
+backup_dir="backups/$(date +%Y%m%d-%H%M%S)"
+(umask 077 && mkdir -p "$backup_dir")
+docker compose -f docker-compose.hub.yml stop app
+docker compose -f docker-compose.hub.yml exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup_dir/postgres.dump"
+docker compose -f docker-compose.hub.yml run --rm --no-deps -T --entrypoint tar \
+  app -C /app/uploads -czf - . > "$backup_dir/uploads.tar.gz"
+```
+
+确认备份命令成功后，将 `IMAGE_TAG` 改为 `v1.1.0`，再执行上面的启动步骤。应用启动时会迁移旧数据库。升级后检查已有文章、后台设置和上传图片。停止服务时保留命名卷，避免使用 `down -v`。
+
+启用更新器后，通过后台升级应用。更新器自身可在没有升级或恢复任务运行时更新。修改 `UPDATER_TAG` 后执行 `inkframe_compose pull updater` 和 `inkframe_compose up -d --no-deps updater`。
+
+切换到使用容器内 `3100` 的 Compose 配置时，启用更新器的部署需同时使用支持读取应用 `PORT` 的新版更新器。已有 `.env` 中的 `PORT` 会继续控制宿主机端口。若改用 `3100`，同时更新反向代理目标和使用本地端口的 `UPDATE_ADMIN_ORIGIN`。
 
 ### 方式二：从源码构建（开发或自定义修改）
 
@@ -85,7 +146,7 @@ docker compose exec -u root app chown -R node:node /app/uploads
 
 ## 常用运维命令
 
-以下命令以源码构建方式为例；从 Docker Hub 部署时请统一追加 `-f docker-compose.hub.yml`（例如 `docker compose -f docker-compose.hub.yml ps`）。
+以下命令用于源码部署。Docker Hub 仅部署博客时，在 `docker compose` 后追加 `-f docker-compose.hub.yml`。启用更新器时，用上文的 `inkframe_compose` 执行 `ps`、`logs` 和 `down`，以加载同一组 Compose 文件。
 
 ```bash
 # 查看运行状态与日志
@@ -152,36 +213,13 @@ public/templates/<template-id>/
 - `DOCKERHUB_USERNAME`：Docker Hub 用户名
 - `DOCKERHUB_TOKEN`：Docker Hub Access Token（需 Read & Write 权限）
 
-发布流程：更新 `package.json` 中的版本号 → 提交并推送 → `git tag v1.1.0 && git push origin v1.1.0`，工作流会自动推送 `v1.1.0`、`sha-<commit>` 与 `latest` 三个标签。
+发布流程：更新 `package.json` 中的版本号，提交并推送，再创建并推送新版本 Git 标签。工作流会为 `johnnyrong/inkframe` 发布版本标签、`sha-<commit>` 与 `latest`，为 `johnnyrong/inkframe-updater` 发布同一版本标签与 `latest`。
 
 ## Docker Hub 部署的系统更新
 
 启用独立更新容器后，Admin → 系统更新可手动查版、开启定期检查和确认升级。手动检查只查版。定期检查默认关闭，打开后默认每 6 小时检查并预拉取高于当前版本的最新正式镜像。只有管理员确认升级才会备份并切换容器。
 
-### 首次启用
-
-先按现有升级流程部署含此功能的 Inkframe 版本，并在部署目录放置对应版本的两个 Compose 文件。配置 `.env`，已有部署的 `COMPOSE_PROJECT_NAME` 要与原项目名一致（用 `docker compose ls` 核对），以继续使用原数据卷。示例中的路径和域名需换成实际值。
-
-```dotenv
-COMPOSE_PROJECT_NAME=inkframe
-UPDATE_DEPLOY_DIR=/opt/inkframe
-UPDATE_ADMIN_ORIGIN=https://blog.example.com
-UPDATE_INTERNAL_TOKEN=<用 openssl rand -hex 32 生成>
-UPDATE_CHECK_INTERVAL_MINUTES=360
-```
-
-`UPDATE_ADMIN_ORIGIN` 填浏览器地址栏使用的协议、域名和端口（默认端口可省略），末尾不加斜杠。可选用 `UPDATER_TAG` 固定更新器自身的发布标签。更新容器持有 Docker socket 管理权限。
-
-在 `UPDATE_DEPLOY_DIR` 执行以下命令（部署目录需允许更新器写入 `.inkframe-update`）：
-
-```sh
-mkdir -p .inkframe-update
-test -f .inkframe-update/image.yml || printf 'services: {}\n' > .inkframe-update/image.yml
-docker compose -f docker-compose.hub.yml -f docker-compose.updater.yml \
-  -f .inkframe-update/image.yml --profile updates up -d --wait
-```
-
-日常 Compose 管理沿用同一工作目录、项目名及上述三个文件。第三个文件保存实际部署的镜像摘要。只停止定期查版时，在 Admin 关闭该设置即可。要停用整个更新器，先确认没有正在进行的升级或恢复，再停止 `updater`。如需卸下应用的更新配置，保留基础文件和镜像覆盖文件重新运行 Compose。
+后台升级后，`.inkframe-update/image.yml` 保存实际部署的镜像摘要。请保留此文件，并继续使用同一工作目录、项目名和三个 Compose 文件。只停止定期查版时，在后台关闭该设置即可。要停用整个更新器，等升级或恢复任务结束后执行 `inkframe_compose stop updater`。如需卸下应用的更新配置，保留基础文件和镜像覆盖文件重新运行 Compose。
 
 ### 备份和恢复
 
@@ -190,12 +228,10 @@ Admin 确认升级后，应用先进入维护。更新器将数据库归档和�
 如果日志报告需要恢复，保持维护，修复磁盘、数据库或 Docker 故障后使用任务 ID 重试：
 
 ```sh
-docker compose -f docker-compose.hub.yml -f docker-compose.updater.yml \
-  -f .inkframe-update/image.yml --profile updates exec updater \
-  node updater/server.js recover <job-id>
+inkframe_compose exec updater node updater/server.js recover YOUR_JOB_ID
 ```
 
-用同一文件栈执行 `logs updater` 查看任务 ID。可以用 `exec updater ls -l /backups` 列出备份，或用 `cp updater:/backups/<job-id> ./backup-<job-id>` 将一个备份复制出容器。备份包含应用数据，限制访问。待确认升级及恢复均已结束后，可清理不再需要的历史快照。清理时保留最近一次可用备份和任何待恢复任务引用的备份。
+执行 `inkframe_compose logs updater` 查看任务 ID，并替换命令中的 `YOUR_JOB_ID`。可以用 `inkframe_compose exec updater ls -l /backups` 列出备份，或用 `inkframe_compose cp updater:/backups/YOUR_JOB_ID ./backup-YOUR_JOB_ID` 将一个备份复制出容器。备份包含应用数据，限制访问。待确认升级及恢复均已结束后，可清理不再需要的历史快照。清理时保留最近一次可用备份和任何待恢复任务引用的备份。
 
 开发环境可运行 `bash test/fixtures/updater/compose-test.sh` 演练升级和恢复。脚本启动独立 Compose 项目和临时本地镜像仓库，结束后清理测试资源。
 

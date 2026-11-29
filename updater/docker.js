@@ -146,7 +146,7 @@ function createDocker({ directory, project, database, user, imageRepository = re
         verifyAppMaintenance(app);
         if (app.State.Health?.Status === "healthy") {
           await run("docker", ["exec", app.Id, "node", "-e",
-            'fetch("http://127.0.0.1:3000/", { signal: AbortSignal.timeout(3000) }).then(r => { if (r.status !== 503) process.exitCode = 1; }).catch(() => { process.exitCode = 1; })']);
+            'fetch(`http://127.0.0.1:${process.env.PORT || 3100}/`, { signal: AbortSignal.timeout(3000) }).then(r => { if (r.status !== 503) process.exitCode = 1; }).catch(() => { process.exitCode = 1; })']);
           return;
         }
         if (app.State.Health?.Status === "unhealthy" || ["dead", "exited", "restarting"].includes(app.State.Status)) break;

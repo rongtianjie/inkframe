@@ -24,10 +24,10 @@ repo="$(docker port "$registry_container" 5000/tcp)/inkframe"
 mkdir "$deploy/.inkframe-update"
 printf 'services: {}\n' > "$deploy/.inkframe-update/image.yml"
 cp docker-compose.updater.yml "$deploy/"
-sed "s|johnnyrong/inkframe:\${IMAGE_TAG:-v1.0.0}|$repo:v1.0.0|" docker-compose.hub.yml |
-  sed 's/"127.0.0.1:${PORT:-3000}:3000"/"127.0.0.1::3000"/' > "$deploy/docker-compose.hub.yml"
+sed "s|johnnyrong/inkframe:\${IMAGE_TAG:-v1.0.0}|$repo:v1.0.0|" docker-compose.hub.yml > "$deploy/docker-compose.hub.yml"
 cat > "$deploy/.env" <<ENV
 COMPOSE_PROJECT_NAME=$project
+PORT=0
 UPDATE_DEPLOY_DIR=$deploy
 UPDATE_ADMIN_ORIGIN=http://127.0.0.1
 UPDATE_INTERNAL_TOKEN=fixture-only-token-with-more-than-32-bytes
@@ -57,7 +57,7 @@ broken=$(push_digest "$repo:v1.0.2")
 [[ "$old" == sha256:* && "$healthy" == sha256:* && "$broken" == sha256:* ]]
 docker pull "$repo@$old" >/dev/null
 "${compose[@]}" up -d --wait --wait-timeout 60
-app_url="http://$("${compose[@]}" port app 3000)"
+app_url="http://$("${compose[@]}" port app 3100)"
 curl -fsS -c "$deploy/test-cookies" -H 'Content-Type: application/json' \
   --data '{"username":"admin","password":"fixture-only-password"}' "$app_url/api/auth/login" >/dev/null
 settings() {
