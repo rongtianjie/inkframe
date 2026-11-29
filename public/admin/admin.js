@@ -3613,6 +3613,7 @@
       queued: "等待处理",
       preparing: "准备镜像",
       awaiting_confirmation: "等待迁移风险确认",
+      self_updating: "更新更新器",
       maintenance: "进入维护",
       backup: "备份中",
       switching: "切换镜像",
@@ -3623,6 +3624,25 @@
       rolled_back: "已回滚",
       recovery_required: "恢复失败，需要管理员处理",
     };
+    const stepLabels = {
+      pending: "等待中",
+      in_progress: "进行中",
+      done: "已完成",
+      skipped: "已跳过",
+      failed: "失败",
+    };
+    const stepIcons = {
+      pending: "○",
+      in_progress: "●",
+      done: "✓",
+      skipped: "–",
+      failed: "✕",
+    };
+    const logLevels = {
+      info: "INFO",
+      warn: "WARN",
+      error: "ERR",
+    };
     const finalPhases = new Set(["succeeded", "failed", "rolled_back", "recovery_required"]);
     let requestId;
 
@@ -3630,7 +3650,7 @@
       <div class="page-header">
         <div class="page-header-title">
           <h1>系统更新</h1>
-          <p class="page-subtitle">检查应用镜像新版本、配置自动检测并执行安全升级与回滚。</p>
+          <p class="page-subtitle">检查应用与更新器新版本、配置自动检测并执行安全自更新与回滚。</p>
         </div>
       </div>
       <div id="updates-body">
@@ -3644,9 +3664,110 @@
     let tracking = false;
     let busy = false;
     let current;
+    let initialRetries = 0;
+
+    function formatStepDuration(startedAt, finishedAt) {
+      if (!startedAt) return "";
+      const startMs = Date.parse(startedAt);
+      const endMs = finishedAt ? Date.parse(finishedAt) : Date.now();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return "";
+      const seconds = (endMs - startMs) / 1000;
+      return seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
+    }
+
+    function formatLogTime(ts) {
+      if (!ts) return "";
+      const date = new Date(ts);
+      return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour12: false });
+    }
+
+    function describeImageState(data, release) {
+      if (!release) return "无待部署镜像";
+      if (!release.deployable) {
+        if (release.appDeployable === false) return "主应用镜像不支持当前平台";
+        if (release.updaterDeployable === false) return "更新器镜像未就绪或不支持当前平台";
+        return "当前平台不可部署";
+      }
+      if (release.appUpdateNeeded === false) return "主应用已是最新 · 更新器待对齐";
+      return `${data.prefetched ? "双镜像已预拉取" : "待拉取"} · 支持当前平台`;
+    }
+
+    function renderJobDetails(job, active) {
+      if (!job) return "";
+      const steps = Array.isArray(job.steps) ? job.steps : [];
+      const logs = Array.isArray(job.logs) ? job.logs : [];
+      const progress = Number.isFinite(job.progress) ? job.progress : 0;
+      const isIndeterminate = active && progress === 0;
+      const progressClass = job.phase === "succeeded"
+        ? " is-done"
+        : (job.phase === "failed" || job.phase === "rolled_back" || job.phase === "recovery_required")
+        ? " is-error"
+        : "";
+      const progressAttrs = isIndeterminate ? 'max="100"' : `max="100" value="${progress}"`;
+
+      return `
+        <div class="update-progress-wrap">
+          <div class="update-progress-head">
+            <span id="update-progress-label">当前阶段：${esc(phases[job.phase] || job.phase)}</span>
+            <span>${esc(String(progress))}%</span>
+          </div>
+          <progress class="update-progress${progressClass}" ${progressAttrs} aria-labelledby="update-progress-label"></progress>
+          ${steps.length ? `
+            <ol class="update-steps" role="list">
+              ${steps.map((step) => {
+                const statusClass = step.status === "in_progress"
+                  ? " is-active"
+                  : step.status === "done"
+                  ? " is-done"
+                  : step.status === "failed"
+                  ? " is-failed"
+                  : "";
+                const duration = formatStepDuration(step.startedAt, step.finishedAt);
+                return `
+                  <li class="update-step${statusClass}">
+                    <div class="update-step-main">
+                      <span class="update-step-icon" aria-hidden="true">${esc(stepIcons[step.status] || "○")}</span>
+                      <div>
+                        <div class="update-step-title">${esc(step.label)}</div>
+                        ${step.detail ? `<div class="update-step-detail">${esc(step.detail)}</div>` : ""}
+                      </div>
+                    </div>
+                    <div class="update-step-meta">
+                      ${duration ? `<span>${esc(duration)}</span>` : ""}
+                      <span>${esc(stepLabels[step.status] || step.status)}</span>
+                    </div>
+                  </li>
+                `;
+              }).join("")}
+            </ol>
+          ` : ""}
+          ${logs.length ? `
+            <div class="update-logs-panel">
+              <div class="update-logs-header">
+                <span>执行日志（最近 ${esc(String(logs.length))} 条）</span>
+                <span>${job.updatedAt ? `更新于 ${esc(formatLogTime(job.updatedAt))}` : ""}</span>
+              </div>
+              <ul class="update-logs" id="update-logs-list" role="list">
+                ${logs.map((entry) => {
+                  const levelClass = entry.level === "warn" ? " is-warn" : entry.level === "error" ? " is-error" : "";
+                  return `
+                    <li class="update-log-item">
+                      <span class="update-log-ts">${esc(formatLogTime(entry.ts))}</span>
+                      <span class="update-log-level${levelClass}">${esc(logLevels[entry.level] || "INFO")}</span>
+                      <span class="update-log-msg">${esc(entry.message)}</span>
+                    </li>
+                  `;
+                }).join("")}
+              </ul>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
 
     function show(data) {
       current = data;
+      initialRetries = 0;
       if (!data.enabled) {
         bodyEl.innerHTML = `
           <div class="card">
@@ -3663,12 +3784,19 @@
         return;
       }
 
+      const prevLogEl = bodyEl.querySelector("#update-logs-list");
+      const stickToBottom = prevLogEl
+        ? (prevLogEl.scrollHeight - prevLogEl.scrollTop - prevLogEl.clientHeight) < 24
+        : true;
+
       const job = data.job;
       const active = data.busy || Boolean(job && !finalPhases.has(job.phase) && job.phase !== "awaiting_confirmation");
       const blocked = active || job?.phase === "recovery_required";
       const release = data.release;
       const needsConfirm = job?.phase === "awaiting_confirmation" && job.digest === release?.digest && job.baseline === release.baseline;
       const canDeploy = release?.deployable && !needsConfirm;
+      const alignmentOnly = release?.appUpdateNeeded === false;
+      const updaterMismatch = Boolean(data.currentVersion && data.updaterVersion && data.currentVersion !== data.updaterVersion);
 
       const phaseBadgeClass = job?.phase === "succeeded"
         ? "badge-pub"
@@ -3692,8 +3820,13 @@
 
           <div class="stat-grid">
             <div class="stat-tile">
-              <span class="stat-tile-label">当前版本</span>
+              <span class="stat-tile-label">主应用版本</span>
               <span class="stat-tile-value">${esc(data.currentVersion || "未知")}</span>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-tile-label">更新器版本</span>
+              <span class="stat-tile-value">${esc(data.updaterVersion || (data.updaterDigest ? "已运行（未标记版本）" : "未知"))}</span>
+              ${updaterMismatch ? `<span class="stat-tile-sub" style="color:var(--a-warn-ink);">与主应用版本不一致，建议对齐</span>` : ""}
             </div>
             <div class="stat-tile">
               <span class="stat-tile-label">可用新版本</span>
@@ -3701,12 +3834,13 @@
             </div>
             <div class="stat-tile">
               <span class="stat-tile-label">镜像状态</span>
-              <span class="stat-tile-value" style="font-size:14px;">${release ? `${data.prefetched ? "已预拉取" : "待拉取"} · ${release.deployable ? "支持当前平台" : "当前平台不可部署"}` : "无待部署镜像"}</span>
+              <span class="stat-tile-value" style="font-size:14px;">${esc(describeImageState(data, release))}</span>
             </div>
           </div>
 
           ${data.checkError ? `<div class="notice-banner is-danger" style="margin-bottom:12px;">检查更新出错：${esc(data.checkError)}</div>` : ""}
           ${job ? `<div class="notice-banner${job.error || job.recoveryError ? " is-danger" : ""}" style="margin-bottom:14px;">升级任务 <strong>${esc(job.version)}</strong>：${esc(phases[job.phase] || job.phase)}${job.error ? ` — ${esc(job.error)}` : ""}${job.recoveryError ? ` — ${esc(job.recoveryError)}` : ""}</div>` : ""}
+          ${renderJobDetails(job, active)}
 
           <div id="updates-controls" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding-top:12px;border-top:1px solid var(--a-line);">
             <label style="display:inline-flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
@@ -3716,11 +3850,16 @@
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
               <button class="btn" type="button" id="manual-check"${blocked ? " disabled" : ""}>立即检查更新</button>
               ${needsConfirm ? `<button class="btn btn-primary" type="button" id="confirm-update">确认迁移风险并升级</button>` : ""}
-              ${canDeploy ? `<button class="btn btn-primary" type="button" id="deploy-update"${blocked ? " disabled" : ""}>升级到 ${esc(release.version)}</button>` : ""}
+              ${canDeploy ? `<button class="btn btn-primary" type="button" id="deploy-update"${blocked ? " disabled" : ""}>${alignmentOnly ? `对齐更新器到 ${esc(release.version)}` : `升级到 ${esc(release.version)}`}</button>` : ""}
             </div>
           </div>
         </div>
       `;
+
+      const nextLogEl = bodyEl.querySelector("#update-logs-list");
+      if (nextLogEl && stickToBottom) {
+        nextLogEl.scrollTop = nextLogEl.scrollHeight;
+      }
 
       const controls = bodyEl.querySelector("#updates-controls");
       controls.querySelector("#scheduled-check").onchange = (event) => act(async () => {
@@ -3734,17 +3873,28 @@
       if (deploy) {
         deploy.onclick = async () => {
           const ok = await confirmDialog({
-            title: `升级到 ${release.version}`,
-            message: `确定开始升级到版本 ${release.version} 吗？`,
-            detail: "系统将先备份数据库与上传文件再切换镜像，升级期间网站会短暂不可用。",
-            confirmText: "开始升级",
+            title: alignmentOnly ? `对齐更新器到 ${release.version}` : `升级到 ${release.version}`,
+            message: alignmentOnly
+              ? `确定将 updater 更新器升级并对齐到 ${release.version} 吗？`
+              : `确定开始升级到版本 ${release.version} 吗？`,
+            detail: alignmentOnly
+              ? "系统将通过临时接力容器替换 updater，主应用与网站访问全程不中断。"
+              : "系统将先无停机自更新 updater（接力替换），再备份数据库与上传文件并升级主应用；切换期间网站会短暂不可用。",
+            confirmText: alignmentOnly ? "开始对齐" : "开始升级",
           });
           if (!ok) return;
           act(async () => {
             requestId ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
             await api(url + "/deploy", {
               method: "POST",
-              body: { version: release.version, digest: release.digest, baseline: release.baseline, requestId },
+              body: {
+                version: release.version,
+                digest: release.digest,
+                updaterDigest: release.updaterDigest,
+                baseline: release.baseline,
+                updaterBaseline: release.updaterBaseline,
+                requestId,
+              },
             });
             requestId = null;
             tracking = true;
@@ -3773,7 +3923,9 @@
               body: {
                 version: job.version,
                 digest: job.digest,
+                updaterDigest: job.updaterDigest,
                 baseline: job.baseline,
+                updaterBaseline: job.updaterBaseline,
                 requestId: job.requestId,
                 acknowledgeRisk: true,
               },
@@ -3792,11 +3944,19 @@
       try {
         show(await api(url));
       } catch (error) {
+        const transientBoot = !current && error.status === 503 && initialRetries < 12;
+        if (transientBoot) initialRetries += 1;
         const statusEl = bodyEl.querySelector("#updates-status");
         if (statusEl) {
-          statusEl.textContent = tracking ? "更新期间暂时无法连接，正在重试…" : error.message;
+          statusEl.textContent = tracking
+            ? "更新期间暂时无法连接，正在重试…"
+            : transientBoot
+            ? "更新组件可能正在重启，正在自动重连…"
+            : error.message;
         }
-        if (tracking) setTimeout(() => { if (main.isConnected) refresh(); }, 2500);
+        if (tracking || transientBoot) {
+          setTimeout(() => { if (main.isConnected) refresh(); }, 2500);
+        }
       }
     }
 

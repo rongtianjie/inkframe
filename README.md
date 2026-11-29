@@ -113,7 +113,9 @@ docker compose -f docker-compose.hub.yml run --rm --no-deps -T --entrypoint tar 
 
 确认备份命令成功后，将 `IMAGE_TAG` 改为 `v1.1.0`，再执行上面的启动步骤。应用启动时会迁移旧数据库。升级后检查已有文章、后台设置和上传图片。停止服务时保留命名卷，避免使用 `down -v`。
 
-启用更新器后，通过后台升级应用。更新器自身可在没有升级或恢复任务运行时更新。修改 `UPDATER_TAG` 后执行 `inkframe_compose pull updater` 和 `inkframe_compose up -d --no-deps updater`。
+启用更新器后，通过后台「系统更新」可同步升级主应用与更新器自身：系统会先拉起一次性接力容器以无停机方式替换 `updater`，再由新版 `updater` 接管完成数据库/上传卷备份及主应用升级，并在界面中实时展示步骤进度与脱敏执行日志。若更新器版本落后于当前主应用，也可在后台一键对齐更新器。
+
+> 从早期单向更新版（`v1.1.0`）首次过渡到支持自更新的版本时，需先手动执行一次 `inkframe_compose pull updater && inkframe_compose up -d --no-deps updater`（或指定新版 `UPDATER_TAG`）；此后即可完全在后台页面内完成更新器与主应用的联动升级。
 
 切换到使用容器内 `3100` 的 Compose 配置时，启用更新器的部署需同时使用支持读取应用 `PORT` 的新版更新器。已有 `.env` 中的 `PORT` 会继续控制宿主机端口。若改用 `3100`，同时更新反向代理目标和使用本地端口的 `UPDATE_ADMIN_ORIGIN`。
 
