@@ -22,6 +22,7 @@ const {
   moveFileSyncCrossDevice,
   cleanupEmptyUploadDir,
   archivePostMedia,
+  findMediaReferences,
 } = require("../utils/media");
 const {
   discoverTemplates,
@@ -81,17 +82,17 @@ const upload = multer({
 function buildPostLinks(post) {
   const encodedSlug = encodeURIComponent(post.slug);
   const url = `/story/${encodedSlug}`;
-  const previewToken = createPreviewToken({ slug: post.slug });
+  const previewToken = createPreviewToken({ slug: post.slug, postId: post.id });
   return {
     url,
     previewUrl: `${url}?preview_token=${encodeURIComponent(previewToken)}`,
   };
 }
 
-async function fetchSerializedPostById(id) {
-  const fetched = await db.query(
+async function fetchSerializedPostById(id, connection = db) {
+  const fetched = await connection.query(
     `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-     FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1`,
+     FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1 AND p.trashed_at IS NULL`,
     [id]
   );
   if (!fetched.rows[0]) return null;
@@ -115,7 +116,7 @@ function checkExpectedUpdatedAt(existingRow, expectedUpdatedAt) {
 
 router.get("/posts", requireScope("posts:read"), async (req, res, next) => {
   try {
-    const conditions = [];
+    const conditions = [req.query.trashed === "true" ? "p.trashed_at IS NOT NULL" : "p.trashed_at IS NULL"];
     const params = [];
 
     const status = req.query.status ? String(req.query.status).trim() : "";
@@ -159,7 +160,7 @@ router.get("/posts", requireScope("posts:read"), async (req, res, next) => {
       params
     );
     res.json({
-      posts: result.rows.map((r, i) => serializePost(r, i)),
+      posts: result.rows.map((row, index) => ({ ...serializePost(row, index), trashedAt: row.trashed_at })),
     });
   } catch (err) {
     next(err);
@@ -168,12 +169,14 @@ router.get("/posts", requireScope("posts:read"), async (req, res, next) => {
 
 router.get("/posts/by-slug/:slug", requireScope("posts:read"), async (req, res, next) => {
   try {
-    const slug = decodeURIComponent(req.params.slug);
+    const slug = req.params.slug;
     const result = await db.query(
       `SELECT p.*, c.name AS category_name, c.slug AS category_slug
        FROM posts p
        LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.slug = $1`,
+       WHERE p.trashed_at IS NULL AND (p.slug = $1 OR EXISTS (
+         SELECT 1 FROM post_slug_aliases a WHERE a.slug = $1 AND a.post_id = p.id AND a.is_public
+       ))`,
       [slug]
     );
     if (!result.rows[0]) return res.status(404).json({ error: "文章不存在" });
@@ -237,18 +240,74 @@ function parseNotes(raw) {
     .filter((n) => n.label && n.value);
 }
 
-async function ensureUniqueSlug(desiredSlug, excludeId = null) {
-  let candidate = slugify(desiredSlug);
+async function withPostTransaction(operation) {
+  const connection = await db.pool.connect();
+  const mediaCopies = [];
+  let committing = false;
+  let releaseError;
+  try {
+    await connection.query("BEGIN");
+    // Serialize article address changes and operations that can change media references.
+    await connection.query("SELECT pg_advisory_xact_lock(1963274301)");
+    const result = await operation(connection, mediaCopies);
+    committing = true;
+    await connection.query("COMMIT");
+    for (const { source } of mediaCopies) cleanupMediaCopy(source);
+    return result;
+  } catch (error) {
+    try {
+      await connection.query("ROLLBACK");
+      // After a failed COMMIT acknowledgement the database outcome can be unknown.
+      if (!committing) for (const { destination } of mediaCopies) cleanupMediaCopy(destination);
+    } catch (rollbackError) {
+      releaseError = rollbackError;
+    }
+    throw error;
+  } finally {
+    connection.release(releaseError);
+  }
+}
+
+function cleanupMediaCopy(filename) {
+  try {
+    fs.rmSync(filename, { force: true });
+    cleanupEmptyUploadDir(path.dirname(filename));
+  } catch (error) {
+    console.warn("[media] Unable to clean up file:", error.message);
+  }
+}
+
+async function ensureUniqueSlug(connection, desiredSlug, excludeId = null, strict = false) {
+  const base = slugify(desiredSlug);
+  let candidate = base;
   let suffix = 1;
   while (true) {
-    const res = await db.query(
-      "SELECT id FROM posts WHERE slug = $1 AND ($2::int IS NULL OR id <> $2)",
+    const res = await connection.query(
+      `SELECT 1 FROM posts WHERE slug = $1 AND id IS DISTINCT FROM $2::int
+       UNION ALL
+       SELECT 1 FROM post_slug_aliases
+       WHERE slug = $1 AND (post_id IS NULL OR post_id IS DISTINCT FROM $2::int)`,
       [candidate, excludeId]
     );
-    if (res.rows.length === 0) return candidate;
+    if (!res.rows.length) return candidate;
+    if (strict) return null;
     suffix += 1;
-    candidate = `${slugify(desiredSlug)}-${suffix}`;
+    candidate = `${base}-${suffix}`;
   }
+}
+
+function parsePublicationDate(value) {
+  const date = value ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+async function clearOtherFeaturedPosts(connection, postId) {
+  await connection.query(
+    `UPDATE posts SET is_featured = FALSE,
+        updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+     WHERE status = 'published' AND is_featured AND trashed_at IS NULL AND id IS DISTINCT FROM $1::int`,
+    [postId]
+  );
 }
 
 router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
@@ -257,88 +316,90 @@ router.post("/posts", requireScope("posts:write"), async (req, res, next) => {
     const title = String(b.title || "").trim();
     if (!title) return res.status(400).json({ error: "文章标题不能为空" });
 
-    const slug = await ensureUniqueSlug(b.slug || title);
-    const contentMd = String(b.contentMd ?? b.content_md ?? "");
-    const defaultStatus = req.admin.authType === "token" ? "draft" : "published";
-    const status =
-      b.status === "draft" ? "draft" : b.status === "published" ? "published" : defaultStatus;
-    const isFeatured = Boolean(b.isFeatured ?? b.is_featured);
-    const categoryId = b.categoryId ? Number(b.categoryId) : null;
-    const featuredTitle = splitFeaturedTitle(title, b.featuredTitle);
-    const tags = parseTags(b.tags);
-    const notes = parseNotes(b.notes);
-    const readTime = String(b.readTime || "").trim() || estimateReadTime(contentMd);
-    const publishedAt = b.publishedAt ? new Date(b.publishedAt) : new Date();
-    const safePublishedAt = Number.isNaN(publishedAt.getTime())
-      ? new Date()
-      : publishedAt;
+    const post = await withPostTransaction(async (connection, mediaCopies) => {
+      const slug = await ensureUniqueSlug(connection, b.slug || title);
+      const contentMd = String(b.contentMd ?? b.content_md ?? "");
+      const status = b.status === "published" ? "published" : "draft";
+      const isFeatured = Boolean(b.isFeatured ?? b.is_featured);
+      const categoryId = b.categoryId ? Number(b.categoryId) : null;
+      const featuredTitle = splitFeaturedTitle(title, b.featuredTitle);
+      const tags = parseTags(b.tags);
+      const notes = parseNotes(b.notes);
+      const readTime = String(b.readTime || "").trim() || estimateReadTime(contentMd);
+      const requestedDate = parsePublicationDate(b.publishedAt);
+      const publishedAt = requestedDate || new Date().toISOString();
+      if (isFeatured && status === "published") await clearOtherFeaturedPosts(connection, null);
 
-    if (isFeatured) {
-      await db.query("UPDATE posts SET is_featured = FALSE WHERE is_featured = TRUE");
-    }
+      const rawCoverImage = String(b.image || b.coverImage || "").trim();
+      const inserted = await connection.query(
+        `INSERT INTO posts (
+          slug, title, featured_title, deck, excerpt, content_md,
+          category_id, tags, place, place_char, coords,
+          cover_image, cover_alt, hero_caption, notes, keywords,
+          read_time, status, is_featured, published_at, first_published_at, draft_publish_date
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11,
+          $12, $13, $14, $15, $16,
+          $17, $18, $19, $20, $21, $22
+        ) RETURNING id`,
+        [
+          slug,
+          title,
+          JSON.stringify(featuredTitle),
+          String(b.deck || "").trim(),
+          String(b.excerpt || "").trim(),
+          contentMd,
+          categoryId,
+          JSON.stringify(tags),
+          String(b.place || "").trim(),
+          String(b.placeChar || "").trim(),
+          String(b.coords || "").trim(),
+          rawCoverImage,
+          String(b.imageAlt || b.coverAlt || "").trim(),
+          String(b.heroCaption || "").trim(),
+          JSON.stringify(notes),
+          String(b.keywords || "").trim(),
+          readTime,
+          status,
+          isFeatured,
+          publishedAt,
+          status === "published" ? new Date().toISOString() : null,
+          status === "draft" ? requestedDate : null,
+        ]
+      );
 
-    const rawCoverImage = String(b.image || b.coverImage || "").trim();
-    const inserted = await db.query(
-      `INSERT INTO posts (
-        slug, title, featured_title, deck, excerpt, content_md,
-        category_id, tags, place, place_char, coords,
-        cover_image, cover_alt, hero_caption, notes, keywords,
-        read_time, status, is_featured, published_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11,
-        $12, $13, $14, $15, $16,
-        $17, $18, $19, $20
-      ) RETURNING id`,
-      [
-        slug,
-        title,
-        JSON.stringify(featuredTitle),
-        String(b.deck || "").trim(),
-        String(b.excerpt || "").trim(),
+      const newPostId = inserted.rows[0].id;
+      const archived = await archivePostMedia(connection, {
+        mediaCopies,
+        postId: newPostId,
+        targetSlug: slug,
+        coverImage: rawCoverImage,
         contentMd,
-        categoryId,
-        JSON.stringify(tags),
-        String(b.place || "").trim(),
-        String(b.placeChar || "").trim(),
-        String(b.coords || "").trim(),
-        rawCoverImage,
-        String(b.imageAlt || b.coverAlt || "").trim(),
-        String(b.heroCaption || "").trim(),
-        JSON.stringify(notes),
-        String(b.keywords || "").trim(),
-        readTime,
-        status,
-        isFeatured,
-        safePublishedAt.toISOString(),
-      ]
-    );
+        includeDraftOnly: false,
+      });
+      if (archived.coverImage !== rawCoverImage || archived.contentMd !== contentMd) {
+        await connection.query("UPDATE posts SET cover_image = $1, content_md = $2 WHERE id = $3", [
+          archived.coverImage,
+          archived.contentMd,
+          newPostId,
+        ]);
+      }
 
-    const newPostId = inserted.rows[0].id;
-    const archived = await archivePostMedia(db, {
-      postId: newPostId,
-      targetSlug: slug,
-      coverImage: rawCoverImage,
-      contentMd,
-      includeDraftOnly: false,
+      return fetchSerializedPostById(newPostId, connection);
     });
-    if (archived.coverImage !== rawCoverImage || archived.contentMd !== contentMd) {
-      await db.query("UPDATE posts SET cover_image = $1, content_md = $2 WHERE id = $3", [
-        archived.coverImage,
-        archived.contentMd,
-        newPostId,
-      ]);
-    }
-
-    const post = await fetchSerializedPostById(newPostId);
     res.status(201).json({ post, links: buildPostLinks(post) });
   } catch (err) {
     next(err);
   }
 });
 
-async function updatePostRecord(id, b, { isPatch = false } = {}) {
-  const existing = await db.query("SELECT * FROM posts WHERE id = $1", [id]);
+async function updatePostRecord(id, b) {
+  return withPostTransaction((connection, mediaCopies) => updateLockedPost(connection, mediaCopies, id, b));
+}
+
+async function updateLockedPost(connection, mediaCopies, id, b) {
+  const existing = await connection.query("SELECT * FROM posts WHERE id = $1 AND trashed_at IS NULL FOR UPDATE", [id]);
   const row = existing.rows[0];
   if (!row) return { statusCode: 404, body: { error: "文章不存在" } };
 
@@ -349,10 +410,20 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
     b.title !== undefined ? String(b.title).trim() : String(row.title).trim();
   if (!title) return { statusCode: 400, body: { error: "文章标题不能为空" } };
 
-  const slug =
-    b.slug !== undefined
-      ? await ensureUniqueSlug(b.slug || title, id)
-      : row.slug;
+  const firstPublishedAt = row.first_published_at || (row.status === "published" ? row.published_at : null);
+  const desiredSlug = b.slug !== undefined && b.slug !== row.slug ? slugify(b.slug || title) : row.slug;
+  let slug = row.slug;
+  if (desiredSlug !== row.slug) {
+    if (firstPublishedAt && b.renameSlug !== true) {
+      return { statusCode: 409, body: { error: "已发布文章的地址需要通过改名操作更新" } };
+    }
+    slug = await ensureUniqueSlug(connection, desiredSlug, id, Boolean(firstPublishedAt));
+    if (!slug) return { statusCode: 409, body: { error: "这个地址已被其他文章使用或保留" } };
+    await connection.query("DELETE FROM post_slug_aliases WHERE slug = $1 AND post_id = $2", [slug, id]);
+    await connection.query("INSERT INTO post_slug_aliases (slug, post_id, is_public) VALUES ($1, $2, $3)", [
+      row.slug, id, Boolean(firstPublishedAt),
+    ]);
+  }
   const contentMd =
     b.contentMd !== undefined
       ? String(b.contentMd)
@@ -360,12 +431,7 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       ? String(b.content_md)
       : row.content_md;
 
-  let status;
-  if (b.status === "draft" || b.status === "published") {
-    status = b.status;
-  } else {
-    status = isPatch ? row.status : "published";
-  }
+  const status = ["draft", "published"].includes(b.status) ? b.status : row.status;
 
   const rawFeatured = b.isFeatured !== undefined ? b.isFeatured : b.is_featured;
   const isFeatured = rawFeatured !== undefined ? Boolean(rawFeatured) : row.is_featured;
@@ -394,19 +460,12 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       ? estimateReadTime(contentMd)
       : row.read_time;
 
-  const publishedAt = b.publishedAt
-    ? new Date(b.publishedAt)
-    : new Date(row.published_at);
-  const safePublishedAt = Number.isNaN(publishedAt.getTime())
-    ? new Date(row.published_at)
-    : publishedAt;
+  const requestedDate = parsePublicationDate(b.publishedAt);
+  const changeDraftDate = !firstPublishedAt && b.publishedAt !== undefined;
+  const changePublicationDate = (status === "published" || firstPublishedAt) &&
+    (!firstPublishedAt || requestedDate !== parsePublicationDate(row.published_at));
 
-  if (isFeatured) {
-    await db.query(
-      "UPDATE posts SET is_featured = FALSE WHERE is_featured = TRUE AND id <> $1",
-      [id]
-    );
-  }
+  if (isFeatured && status === "published") await clearOtherFeaturedPosts(connection, id);
 
   const rawCoverImage =
     b.image !== undefined
@@ -421,7 +480,8 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       ? String(b.coverAlt || "").trim()
       : row.cover_alt;
 
-  const archived = await archivePostMedia(db, {
+  const archived = await archivePostMedia(connection, {
+    mediaCopies,
     postId: id,
     targetSlug: slug,
     coverImage: rawCoverImage,
@@ -429,7 +489,7 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
     includeDraftOnly: true,
   });
 
-  await db.query(
+  await connection.query(
     `UPDATE posts SET
       slug = $1,
       title = $2,
@@ -450,9 +510,16 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       read_time = $17,
       status = $18,
       is_featured = $19,
-      published_at = $20,
-      updated_at = NOW()
-    WHERE id = $21`,
+      published_at = COALESCE($20::timestamptz,
+        CASE WHEN $18 = 'published' AND first_published_at IS NULL AND posts.status <> 'published'
+          THEN COALESCE(draft_publish_date, clock_timestamp()) ELSE published_at END),
+      first_published_at = COALESCE(first_published_at,
+        CASE WHEN posts.status = 'published' THEN published_at
+          WHEN $18 = 'published' THEN clock_timestamp() END),
+      draft_publish_date = CASE WHEN $18 = 'published' THEN NULL
+        WHEN $22 THEN $21::timestamptz ELSE draft_publish_date END,
+      updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+    WHERE id = $23`,
     [
       slug,
       title,
@@ -473,12 +540,14 @@ async function updatePostRecord(id, b, { isPatch = false } = {}) {
       readTime,
       status,
       isFeatured,
-      safePublishedAt.toISOString(),
+      changePublicationDate ? requestedDate : null,
+      requestedDate,
+      changeDraftDate,
       id,
     ]
   );
 
-  const post = await fetchSerializedPostById(id);
+  const post = await fetchSerializedPostById(id, connection);
   return { statusCode: 200, body: { post, links: buildPostLinks(post) } };
 }
 
@@ -486,7 +555,7 @@ router.put("/posts/:id", requireScope("posts:write"), async (req, res, next) => 
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
-    const result = await updatePostRecord(id, req.body || {}, { isPatch: false });
+    const result = await updatePostRecord(id, { ...req.body, renameSlug: false });
     res.status(result.statusCode).json(result.body);
   } catch (err) {
     next(err);
@@ -497,7 +566,7 @@ router.patch("/posts/:id", requireScope("posts:write"), async (req, res, next) =
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
-    const result = await updatePostRecord(id, req.body || {}, { isPatch: true });
+    const result = await updatePostRecord(id, req.body || {});
     res.status(result.statusCode).json(result.body);
   } catch (err) {
     next(err);
@@ -514,7 +583,7 @@ router.post("/posts/:id/publish", requireScope("posts:write"), async (req, res, 
     else if (b.resetPublishedAt) patch.publishedAt = new Date().toISOString();
     if (b.expectedUpdatedAt) patch.expectedUpdatedAt = b.expectedUpdatedAt;
 
-    const result = await updatePostRecord(id, patch, { isPatch: true });
+    const result = await updatePostRecord(id, patch);
     res.status(result.statusCode).json(result.body);
   } catch (err) {
     next(err);
@@ -528,7 +597,7 @@ router.post("/posts/:id/unpublish", requireScope("posts:write"), async (req, res
     const patch = { status: "draft" };
     if (req.body?.expectedUpdatedAt) patch.expectedUpdatedAt = req.body.expectedUpdatedAt;
 
-    const result = await updatePostRecord(id, patch, { isPatch: true });
+    const result = await updatePostRecord(id, patch);
     res.status(result.statusCode).json(result.body);
   } catch (err) {
     next(err);
@@ -539,9 +608,38 @@ router.delete("/posts/:id", requireScope("posts:delete"), async (req, res, next)
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
-    const result = await db.query("DELETE FROM posts WHERE id = $1 RETURNING id", [id]);
-    if (!result.rows[0]) return res.status(404).json({ error: "文章不存在" });
+    const trashed = await withPostTransaction((connection) => connection.query(
+      `UPDATE posts SET trashed_at = clock_timestamp(),
+         updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+       WHERE id = $1 AND trashed_at IS NULL RETURNING id`,
+      [id]
+    ));
+    if (!trashed.rowCount) return res.status(404).json({ error: "文章不存在" });
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/posts/:id/restore", requireScope("posts:write"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: "无效文章 ID" });
+    const post = await withPostTransaction(async (connection) => {
+      const restored = await connection.query(
+        `UPDATE posts SET trashed_at = NULL,
+           is_featured = is_featured AND (status <> 'published' OR NOT EXISTS (
+             SELECT 1 FROM posts AS featured
+             WHERE featured.trashed_at IS NULL AND featured.status = 'published' AND featured.is_featured
+           )),
+           updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+         WHERE id = $1 AND trashed_at IS NOT NULL RETURNING id`,
+        [id]
+      );
+      return restored.rowCount ? fetchSerializedPostById(id, connection) : null;
+    });
+    if (!post) return res.status(404).json({ error: "回收站中没有这篇文章" });
+    res.json({ post, links: buildPostLinks(post) });
   } catch (err) {
     next(err);
   }
@@ -552,7 +650,7 @@ router.delete("/posts/:id", requireScope("posts:delete"), async (req, res, next)
 router.get("/categories", requireScope("categories:read"), async (req, res, next) => {
   try {
     const result = await db.query(`
-      SELECT c.id, c.name, c.slug, c.sort_order, COUNT(p.id)::int AS post_count
+      SELECT c.id, c.name, c.slug, c.sort_order, COUNT(p.id) FILTER (WHERE p.trashed_at IS NULL)::int AS post_count
       FROM categories c
       LEFT JOIN posts p ON p.category_id = c.id
       GROUP BY c.id
@@ -714,29 +812,20 @@ router.get("/settings", requireAnyScope("site:read", "profile:read"), async (req
   }
 });
 
-router.put("/settings", requireScope("site:write"), async (req, res, next) => {
-  try {
-    const templates = discoverTemplates();
-    const currentRes = await db.query(
+async function saveSiteSettings({ activeTemplate, settings, patch = false }) {
+  const templates = discoverTemplates();
+  return withPostTransaction(async (connection) => {
+    const { rows: [current] } = await connection.query(
       "SELECT active_template, settings FROM site_settings WHERE id = 1"
     );
-    const current = currentRes.rows[0] || {
-      active_template: "editorial",
-      settings: DEFAULT_SETTINGS,
-    };
+    const previousTemplate = resolveTemplateId(current?.active_template, templates);
+    const nextTemplate = activeTemplate ? String(activeTemplate) : previousTemplate;
+    if (!isValidTemplate(nextTemplate, templates)) return null;
 
-    const nextTemplate = req.body?.activeTemplate
-      ? String(req.body.activeTemplate)
-      : current.active_template;
-    if (!isValidTemplate(nextTemplate, templates)) {
-      return res.status(400).json({ error: "不支持的模板类型" });
-    }
-
-    const nextSettings = req.body?.settings
-      ? deepMergeSettings(DEFAULT_SETTINGS, req.body.settings)
-      : deepMergeSettings(DEFAULT_SETTINGS, current.settings);
-
-    const saved = await db.query(
+    const nextSettings = patch
+      ? mergeSettingsPatch(current?.settings, settings)
+      : deepMergeSettings(DEFAULT_SETTINGS, settings || current?.settings);
+    const { rows: [saved] } = await connection.query(
       `INSERT INTO site_settings (id, active_template, settings, updated_at)
        VALUES (1, $1, $2, NOW())
        ON CONFLICT (id) DO UPDATE SET
@@ -746,13 +835,16 @@ router.put("/settings", requireScope("site:write"), async (req, res, next) => {
        RETURNING updated_at`,
       [nextTemplate, JSON.stringify(nextSettings)]
     );
+    return { previousTemplate, activeTemplate: nextTemplate, templates, settings: nextSettings, updatedAt: saved.updated_at };
+  });
+}
 
-    res.json({
-      activeTemplate: nextTemplate,
-      templates,
-      settings: nextSettings,
-      updatedAt: saved.rows[0].updated_at,
-    });
+router.put("/settings", requireScope("site:write"), async (req, res, next) => {
+  try {
+    const saved = await saveSiteSettings({ activeTemplate: req.body?.activeTemplate, settings: req.body?.settings });
+    if (!saved) return res.status(400).json({ error: "不支持的模板类型" });
+    const { activeTemplate, templates, settings, updatedAt } = saved;
+    res.json({ activeTemplate, templates, settings, updatedAt });
   } catch (err) {
     next(err);
   }
@@ -785,43 +877,13 @@ router.patch("/settings", async (req, res, next) => {
       });
     }
 
-    const templates = discoverTemplates();
-    const currentRes = await db.query(
-      "SELECT active_template, settings FROM site_settings WHERE id = 1"
-    );
-    const current = currentRes.rows[0] || {
-      active_template: "editorial",
-      settings: DEFAULT_SETTINGS,
-    };
-
-    const previousTemplate = resolveTemplateId(current.active_template, templates);
-    const nextTemplate = body.activeTemplate
-      ? String(body.activeTemplate)
-      : previousTemplate;
-    if (!isValidTemplate(nextTemplate, templates)) {
-      return res.status(400).json({ error: "不支持的模板类型" });
-    }
-
-    const nextSettings = mergeSettingsPatch(current.settings, patchSettings);
-
-    const saved = await db.query(
-      `INSERT INTO site_settings (id, active_template, settings, updated_at)
-       VALUES (1, $1, $2, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         active_template = EXCLUDED.active_template,
-         settings = EXCLUDED.settings,
-         updated_at = NOW()
-       RETURNING updated_at`,
-      [nextTemplate, JSON.stringify(nextSettings)]
-    );
-
-    res.json({
-      previousTemplate,
-      activeTemplate: nextTemplate,
-      templates,
-      settings: nextSettings,
-      updatedAt: saved.rows[0].updated_at,
+    const saved = await saveSiteSettings({
+      activeTemplate: body.activeTemplate,
+      settings: patchSettings,
+      patch: true,
     });
+    if (!saved) return res.status(400).json({ error: "不支持的模板类型" });
+    res.json(saved);
   } catch (err) {
     next(err);
   }
@@ -968,17 +1030,26 @@ router.delete("/media/:id", requireScope("media:delete"), async (req, res, next)
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: "无效媒体 ID" });
 
-    const deleted = await db.query(
-      "DELETE FROM media WHERE id = $1 RETURNING filename",
-      [id]
-    );
-    if (!deleted.rows[0]) return res.status(404).json({ error: "图片不存在" });
-
-    const filePath = safeResolveUploadPath(deleted.rows[0].filename);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-      cleanupEmptyUploadDir(path.dirname(filePath));
+    const result = await withPostTransaction(async (connection) => {
+      const { rows: [media] } = await connection.query(
+        "SELECT filename, url FROM media WHERE id = $1 FOR UPDATE", [id]
+      );
+      if (!media) return null;
+      const references = (await findMediaReferences(connection, [media.url])).get(media.url);
+      if (references.length) return { references };
+      const filePath = safeResolveUploadPath(media.filename);
+      await connection.query("DELETE FROM media WHERE id = $1", [id]);
+      return { filePath };
+    });
+    if (!result) return res.status(404).json({ error: "图片不存在" });
+    if (result.references) {
+      const references = result.references.filter((reference) => reference.id
+        ? hasScopes(req.admin, ["posts:read"])
+        : hasScopes(req.admin, [reference.field.startsWith("about.") ? "profile:read" : "site:read"]));
+      return res.status(409).json({ error: "图片仍在使用，移除引用后才能删除", references });
     }
+
+    cleanupMediaCopy(result.filePath);
     res.json({ ok: true });
   } catch (err) {
     next(err);

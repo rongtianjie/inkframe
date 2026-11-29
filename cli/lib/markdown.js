@@ -143,11 +143,17 @@ function serializePostToMarkdown(post) {
     ["keywords", post.keywords],
     ["readTime", post.readTime],
     ["isFeatured", Boolean(post.isFeatured)],
-    ["publishedAt", post.publishedAt],
+    ["publishedAt", post.status === "draft" && post.firstPublishedAt === null
+      ? post.draftPublishDate
+      : post.publishedAt],
     ["updatedAt", post.updatedAt],
   ];
 
   for (const [key, val] of scalarFields) {
+    if (key === "categoryId" && val === null) {
+      lines.push("categoryId: null");
+      continue;
+    }
     if (val === undefined || val === null || val === "") continue;
     lines.push(`${key}: ${formatYamlValue(val)}`);
   }

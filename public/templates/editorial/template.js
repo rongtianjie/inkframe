@@ -75,18 +75,18 @@
 
       <header class="site-header">
         <div class="container header-inner">
-          <a class="brand" href="#/" data-route-home aria-label="回到首页">
+          <a class="brand" href="${esc(Core.blogHref("/"))}" data-route-home aria-label="回到首页">
             <span class="brand-name">${esc(site.brandName || "Field Notes")}<span class="brand-dot">${esc(site.brandDot ?? ".")}</span></span>
             ${site.brandSub ? `<span class="brand-divider" aria-hidden="true"></span><span class="brand-cn">${esc(site.brandSub)}</span>` : ""}
           </a>
           <nav class="main-nav" aria-label="主导航">
-            <a class="nav-link" href="#/" data-scroll-target="stories" data-nav-home>
+            <a class="nav-link" href="${esc(Core.blogHref("/"))}" data-scroll-target="stories" data-nav-home>
               <span class="nav-full">全部文章</span><span class="nav-short">文章</span>
             </a>
-            <a class="nav-link" href="#/" data-scroll-target="about" data-nav-home>
+            <a class="nav-link" href="${esc(Core.blogHref("/"))}" data-scroll-target="about" data-nav-home>
               <span class="nav-full">关于作者</span><span class="nav-short">作者</span>
             </a>
-            <a class="nav-link nav-favorites" href="#/favorites" data-route-favorites>
+            <a class="nav-link nav-favorites" href="${esc(Core.blogHref("/favorites"))}" data-route-favorites>
               <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M6.5 4.5h11a1 1 0 0 1 1 1v15l-6.5-4.4L5.5 20.5v-15a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
               </svg>
@@ -141,7 +141,7 @@
                   <circle cx="10.5" cy="10.5" r="6" stroke="currentColor" stroke-width="1.4"/>
                   <path d="m15.5 15.5 4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
                 </svg>
-                <input id="search-input" type="search" placeholder="搜索标题、目的地或关键词" autocomplete="off" aria-label="搜索文章">
+                <input id="search-input" type="search" placeholder="搜索标题、正文或标签" autocomplete="off" aria-label="搜索文章">
                 <button class="search-clear" type="button" id="search-clear" hidden aria-label="清除搜索">
                   <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                 </button>
@@ -220,7 +220,7 @@
         <div class="container">
           <div class="footer-grid">
             <div class="footer-brand">
-              <a class="brand" href="#/" data-route-home aria-label="回到首页">
+              <a class="brand" href="${esc(Core.blogHref("/"))}" data-route-home aria-label="回到首页">
                 <span class="brand-name">${esc(site.brandName || "Field Notes")}<span class="brand-dot">${esc(site.brandDot ?? ".")}</span></span>
               </a>
               <p>${nl2br(footer.description || "")}</p>
@@ -228,9 +228,9 @@
             </div>
             <div class="footer-col">
               <h4>目录</h4>
-              <a href="#/" data-scroll-target="stories" data-nav-home>全部文章</a>
-              <a href="#/" data-scroll-target="about" data-nav-home>关于作者</a>
-              <a href="#/favorites" data-route-favorites>我的收藏</a>
+              <a href="${esc(Core.blogHref("/"))}" data-scroll-target="stories" data-nav-home>全部文章</a>
+              <a href="${esc(Core.blogHref("/"))}" data-scroll-target="about" data-nav-home>关于作者</a>
+              <a href="${esc(Core.blogHref("/favorites"))}" data-route-favorites>我的收藏</a>
             </div>
             <div class="footer-col footer-colophon">
               <h4>${esc(footer.creditsTitle || "版权与说明")}</h4>
@@ -279,7 +279,7 @@
         const saved = favorites.has(story.slug);
         return `
           <article class="story-card reveal" data-slug="${esc(story.slug)}">
-            <a class="card-link" href="#/story/${encodeURIComponent(story.slug)}" aria-label="阅读《${esc(story.title)}》">
+            <a class="card-link" href="${esc(Core.blogHref(`/story/${encodeURIComponent(story.slug)}`))}" aria-label="阅读《${esc(story.title)}》">
               <div class="card-media cover">
                 ${coverFallbackHTML(story)}
                 ${story.image ? `<img src="${esc(safeUrl(story.image))}" alt="${esc(story.imageAlt || story.title)}" loading="lazy" decoding="async">` : ""}
@@ -370,7 +370,7 @@
         const tagLabel = data.settings?.storiesSection?.featuredTag || "本期精选 · Editor's Pick";
         host.innerHTML = `
           <article class="feature-card">
-            <a class="feature-link" href="#/story/${encodeURIComponent(story.slug)}" aria-label="阅读本期精选《${esc(story.title)}》">
+            <a class="feature-link" href="${esc(Core.blogHref(`/story/${encodeURIComponent(story.slug)}`))}" aria-label="阅读本期精选《${esc(story.title)}》">
               <div class="feature-media cover">
                 ${coverFallbackHTML(story)}
                 ${story.image ? `<img src="${esc(safeUrl(story.image))}" alt="${esc(story.imageAlt || story.title)}" fetchpriority="high" decoding="async">` : ""}
@@ -403,7 +403,6 @@
         intent: null,
         navStack: [],
       };
-      let searchTimer = null;
 
       function updateFavoriteUI() {
         const count = favorites.size();
@@ -475,7 +474,7 @@
         const view = $("#article-view");
         if (!view) return;
         const saved = favorites.has(story.slug);
-        const related = posts.filter((p) => p.slug !== story.slug).slice(0, 2);
+        const related = Core.relatedPosts(posts, story);
         const tags = (story.tags || []).join("　");
         const authorName = data.settings?.about?.name || "作者";
         const ft = story.featuredTitle || [story.title, ""];
@@ -484,7 +483,7 @@
         view.innerHTML = `
           <div class="container">
             <div class="article-toolbar">
-              <a class="back-link" href="#/" data-back>${ICON_ARROW_LEFT}<span>返回目录</span></a>
+              <a class="back-link" href="${esc(Core.blogHref("/"))}" data-back>${ICON_ARROW_LEFT}<span>返回目录</span></a>
               <button class="save-label-btn${saved ? " is-saved" : ""}" type="button" data-save-article="${esc(story.slug)}" aria-pressed="${saved}">${ICON_BOOKMARK}<span>${saved ? "已收进收藏" : "收藏本篇"}</span></button>
             </div>
 
@@ -543,14 +542,14 @@
                 ? `<section class="related" aria-labelledby="related-title">
                     <div class="related-head">
                       <h2 id="related-title">继续阅读</h2>
-                      <a href="#/" data-nav-home data-scroll-target="stories">全部文章 →</a>
+                      <a href="${esc(Core.blogHref("/"))}" data-nav-home data-scroll-target="stories">全部文章 →</a>
                     </div>
                     <div class="related-grid">
                       ${related
                         .map(
                           (item) => `
                         <article class="mini-card">
-                          <a href="#/story/${encodeURIComponent(item.slug)}" aria-label="阅读《${esc(item.title)}》">
+                          <a href="${esc(Core.blogHref(`/story/${encodeURIComponent(item.slug)}`))}" aria-label="阅读《${esc(item.title)}》">
                             <div class="cover">
                               ${coverFallbackHTML(item)}
                               ${item.image ? `<img src="${esc(safeUrl(item.image))}" alt="${esc(item.imageAlt || item.title)}" loading="lazy" decoding="async">` : ""}
@@ -594,7 +593,7 @@
         const previous = state.route;
         let route = Core.parseRoute(bySlug);
         if (route.invalid) {
-          window.history.replaceState(null, "", "#/");
+          window.history.replaceState(null, "", Core.blogHref("/"));
           route = { name: "home", slug: null };
         }
         if (previous.name === "home" && route.name !== "home") {
@@ -631,6 +630,7 @@
         }
 
         showView("home");
+        syncFilters();
         updateReadingProgress();
         const intent = state.intent;
         state.intent = null;
@@ -642,59 +642,17 @@
         });
       }
 
+      const syncFilters = Core.bindPostFilters({
+        state, categories: data.categories || [],
+        buttons: $$(".filter-btn"),
+        input: $("#search-input"),
+        clear: $("#search-clear"),
+        reset: $("#empty-reset"),
+        render: renderStoryGrid,
+      });
       renderFeatured();
-      renderStoryGrid();
       renderFavoritesPage();
       updateFavoriteUI();
-
-      // Filters
-      $$(".filter-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          if (state.category === btn.dataset.category) return;
-          state.category = btn.dataset.category;
-          $$(".filter-btn").forEach((b) => {
-            const active = b.dataset.category === state.category;
-            b.classList.toggle("is-active", active);
-            b.setAttribute("aria-pressed", String(active));
-          });
-          renderStoryGrid();
-        });
-      });
-
-      // Search
-      const searchInput = $("#search-input");
-      const searchClear = $("#search-clear");
-      const emptyReset = $("#empty-reset");
-      if (searchInput) {
-        searchInput.addEventListener("input", () => {
-          state.query = searchInput.value;
-          if (searchClear) searchClear.hidden = !searchInput.value;
-          window.clearTimeout(searchTimer);
-          searchTimer = window.setTimeout(renderStoryGrid, 120);
-        });
-      }
-      if (searchClear) {
-        searchClear.addEventListener("click", () => {
-          searchInput.value = "";
-          state.query = "";
-          searchClear.hidden = true;
-          renderStoryGrid();
-        });
-      }
-      if (emptyReset) {
-        emptyReset.addEventListener("click", () => {
-          state.category = "all";
-          state.query = "";
-          if (searchInput) searchInput.value = "";
-          if (searchClear) searchClear.hidden = true;
-          $$(".filter-btn").forEach((b) => {
-            const active = b.dataset.category === "all";
-            b.classList.toggle("is-active", active);
-            b.setAttribute("aria-pressed", String(active));
-          });
-          renderStoryGrid();
-        });
-      }
 
       document.addEventListener("click", (event) => {
         const saveBtn = event.target.closest("[data-save], [data-save-article]");
@@ -713,7 +671,8 @@
         if (back) {
           event.preventDefault();
           state.intent = { type: "restore" };
-          window.location.hash = "#/";
+          window.history.pushState(null, "", Core.blogHref("/"));
+          renderRoute();
           return;
         }
         const scrollLink = event.target.closest("[data-scroll-target]");
@@ -723,7 +682,8 @@
           if (state.route.name === "home") scrollToSection(target);
           else {
             state.intent = { type: "scroll", target };
-            window.location.hash = "#/";
+            window.history.pushState(null, "", Core.blogHref("/"));
+            renderRoute();
           }
           return;
         }
@@ -743,11 +703,14 @@
           if (state.route.name === "home") scrollToSection("stories");
           else {
             state.intent = { type: "scroll", target: "stories" };
-            window.location.hash = "#/";
+            window.history.pushState(null, "", Core.blogHref("/"));
+            renderRoute();
           }
         }
       });
 
+      window.addEventListener("click", (event) => Core.handleBlogLink(event, bySlug, renderRoute));
+      window.addEventListener("popstate", renderRoute);
       window.addEventListener("hashchange", renderRoute);
       window.addEventListener("scroll", updateReadingProgress, { passive: true });
       window.addEventListener("resize", updateReadingProgress);

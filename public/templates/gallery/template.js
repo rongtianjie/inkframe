@@ -28,14 +28,14 @@
       document.getElementById("blog-root").innerHTML = `
         <header class="g-header">
           <div class="g-container g-header-inner">
-            <a class="g-brand" href="#/">
+            <a class="g-brand" href="${esc(Core.blogHref("/"))}">
               <span>${esc(site.brandName || "Field Notes")}${esc(site.brandDot ?? ".")}</span>
               ${site.brandSub ? `<span class="g-brand-pill">${esc(site.brandSub)}</span>` : ""}
             </a>
             <nav class="g-nav">
-              <a href="#/">画廊</a>
-              <a href="#/" data-scroll="g-about">关于</a>
-              <a href="#/favorites">收藏<span class="g-fav-count" id="fav-count">0</span></a>
+              <a href="${esc(Core.blogHref("/"))}">画廊</a>
+              <a href="${esc(Core.blogHref("/"))}" data-scroll="g-about">关于</a>
+              <a href="${esc(Core.blogHref("/favorites"))}">收藏<span class="g-fav-count" id="fav-count">0</span></a>
             </nav>
           </div>
         </header>
@@ -63,7 +63,7 @@
                           <span class="g-hero-featured-label">精选展览 · ${esc(featured.place || featured.category)}</span>
                           <h2>${esc(featured.title)}</h2>
                           <p>${esc(featured.deck || featured.excerpt)}</p>
-                          <a class="g-btn" href="#/story/${encodeURIComponent(featured.slug)}">进入阅读 →</a>
+                          <a class="g-btn" href="${esc(Core.blogHref(`/story/${encodeURIComponent(featured.slug)}`))}">进入阅读 →</a>
                         </div>`
                       : ""
                   }
@@ -81,7 +81,7 @@
                   })
                   .join("")}
               </div>
-              <input class="g-search" id="g-search" type="search" placeholder="搜索地点、标题或关键词...">
+              <input class="g-search" id="g-search" type="search" placeholder="搜索标题、正文或标签">
             </div>
 
             <div class="g-grid" id="g-grid"></div>
@@ -124,7 +124,7 @@
 
           <section id="g-favorites" style="padding:36px 0;" hidden>
             <div style="margin-bottom:24px;">
-              <a href="#/" style="color:var(--g-muted);font-size:14px;">← 返回画廊</a>
+              <a href="${esc(Core.blogHref("/"))}" style="color:var(--g-muted);font-size:14px;">← 返回画廊</a>
               <h1 style="margin:10px 0 6px;font-family:var(--g-serif);">我的收藏</h1>
             </div>
             <div class="g-grid" id="g-fav-grid"></div>
@@ -143,7 +143,7 @@
         const saved = favorites.has(post.slug);
         return `
           <article class="g-card">
-            <a href="#/story/${encodeURIComponent(post.slug)}">
+            <a href="${esc(Core.blogHref(`/story/${encodeURIComponent(post.slug)}`))}">
               <div class="g-card-media">
                 ${
                   post.image
@@ -157,7 +157,7 @@
                 <span class="g-cat-pill">${esc(post.category)}</span>
                 <span>${esc(post.place || post.date)}</span>
               </div>
-              <a href="#/story/${encodeURIComponent(post.slug)}">
+              <a href="${esc(Core.blogHref(`/story/${encodeURIComponent(post.slug)}`))}">
                 <h3 class="g-card-title">${esc(post.title)}</h3>
                 <p class="g-card-excerpt">${esc(post.excerpt || post.deck)}</p>
               </a>
@@ -192,7 +192,7 @@
         document.getElementById("g-article").innerHTML = `
           <article class="g-article">
             <div class="g-article-top">
-              <a href="#/" style="color:var(--g-muted);font-size:14px;">← 返回画廊</a>
+              <a href="${esc(Core.blogHref("/"))}" style="color:var(--g-muted);font-size:14px;">← 返回画廊</a>
               <button class="g-save-btn${saved ? " is-saved" : ""}" type="button" data-save="${esc(post.slug)}">${saved ? "已收藏" : "收藏本篇"}</button>
             </div>
             <span class="g-cat-pill">${esc(post.category)}</span>
@@ -224,7 +224,7 @@
       function renderRoute() {
         let route = Core.parseRoute(bySlug);
         if (route.invalid) {
-          window.history.replaceState(null, "", "#/");
+          window.history.replaceState(null, "", Core.blogHref("/"));
           route = { name: "home", slug: null };
         }
         state.route = route;
@@ -243,27 +243,18 @@
           window.scrollTo(0, 0);
         } else {
           document.title = HOME_TITLE;
+          syncFilters();
         }
       }
 
-      renderGrid();
+      const syncFilters = Core.bindPostFilters({
+        state, categories,
+        buttons: document.querySelectorAll(".g-filter"),
+        input: document.getElementById("g-search"),
+        render: renderGrid,
+      });
       updateFavCount();
       renderRoute();
-
-      document.getElementById("g-filters").addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-cat]");
-        if (!btn) return;
-        state.category = btn.dataset.cat;
-        document.querySelectorAll(".g-filter").forEach((b) => {
-          b.classList.toggle("is-active", b.dataset.cat === state.category);
-        });
-        renderGrid();
-      });
-
-      document.getElementById("g-search").addEventListener("input", (e) => {
-        state.query = e.target.value;
-        renderGrid();
-      });
 
       document.addEventListener("click", (e) => {
         const saveBtn = e.target.closest("[data-save]");
@@ -282,7 +273,8 @@
           e.preventDefault();
           const targetId = scrollLink.dataset.scroll;
           if (state.route.name !== "home") {
-            window.location.hash = "#/";
+            window.history.pushState(null, "", Core.blogHref("/"));
+            renderRoute();
             setTimeout(() => document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" }), 60);
           } else {
             document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" });
@@ -290,6 +282,8 @@
         }
       });
 
+      window.addEventListener("click", (event) => Core.handleBlogLink(event, bySlug, renderRoute));
+      window.addEventListener("popstate", renderRoute);
       window.addEventListener("hashchange", renderRoute);
     })
     .catch((err) => {

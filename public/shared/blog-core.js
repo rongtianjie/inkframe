@@ -88,70 +88,171 @@
   }
 
   function createFavoritesStore(posts) {
-    const slugs = new Set((posts || []).map((p) => p.slug));
-    let set = new Set();
-    try {
-      const raw = window.localStorage.getItem(FAV_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(parsed)) {
-        set = new Set(parsed.filter((s) => slugs.has(s)));
+    const keyBySlug = new Map();
+    for (const post of posts || []) {
+      const key = post.id ?? post.slug;
+      for (const slug of [post.slug, ...(post.slugAliases || [])]) {
+        keyBySlug.set(slug, key);
       }
-    } catch {
-      set = new Set();
     }
+    const visibleKeys = new Set(keyBySlug.values());
+    let set = new Set();
 
     function persist() {
       try {
         window.localStorage.setItem(FAV_KEY, JSON.stringify(Array.from(set)));
       } catch {
-        /* ignore */
+        /* Storage may be disabled. */
       }
     }
 
+    function reloadFromStorage() {
+      try {
+        const parsed = JSON.parse(window.localStorage.getItem(FAV_KEY) || "[]");
+        const previous = Array.isArray(parsed) ? parsed : [];
+        set = new Set(previous.map((item) => keyBySlug.get(item) ?? item));
+        if (Array.from(set).some((value, index) => value !== previous[index]) || set.size !== previous.length) {
+          persist();
+        }
+      } catch {
+        set = new Set();
+      }
+    }
+
+    reloadFromStorage();
     return {
-      has: (slug) => set.has(slug),
-      size: () => set.size,
+      has: (slug) => set.has(keyBySlug.get(slug)),
+      size: () => Array.from(set).filter((key) => visibleKeys.has(key)).length,
       toggle(slug) {
-        if (!slugs.has(slug)) return false;
-        const added = !set.has(slug);
-        if (added) set.add(slug);
-        else set.delete(slug);
+        const key = keyBySlug.get(slug);
+        if (key === undefined) return false;
+        const added = !set.has(key);
+        if (added) set.add(key);
+        else set.delete(key);
         persist();
         return added;
       },
-      reloadFromStorage() {
-        try {
-          const raw = window.localStorage.getItem(FAV_KEY);
-          const parsed = raw ? JSON.parse(raw) : [];
-          set = new Set(Array.isArray(parsed) ? parsed.filter((s) => slugs.has(s)) : []);
-        } catch {
-          set = new Set();
-        }
-      },
+      reloadFromStorage,
     };
   }
 
-  function parseRoute(bySlug) {
-    const hash = window.location.hash || "";
-    const pathname = window.location.pathname || "/";
+  function previewParams(search) {
+    const params = new URLSearchParams(search || "");
+    for (const key of Array.from(params.keys())) {
+      if (!["preview_template", "preview_token", "preview"].includes(key)) params.delete(key);
+    }
+    return params;
+  }
 
-    if (hash.startsWith("#/story/")) {
-      const slug = decodeURIComponent(hash.slice("#/story/".length).split("?")[0]);
-      if (bySlug.has(slug)) return { name: "story", slug };
-      return { name: "home", slug: null, invalid: true };
+  function blogHref(pathname) {
+    return postFilterHref(readPostFilters(), { pathname, search: previewParams(window.location.search) });
+  }
+
+  function readPostFilters(location = window.location) {
+    const params = new URLSearchParams(location.search || "");
+    return { category: params.get("category") || "all", query: params.get("q") || "" };
+  }
+
+  function postFilterHref({ category, query }, location = window.location) {
+    const params = new URLSearchParams(location.search || "");
+    if (category !== "all") params.set("category", category);
+    else params.delete("category");
+    if (query.trim()) params.set("q", query);
+    else params.delete("q");
+    const suffix = params.toString();
+    return location.pathname + (suffix ? `?${suffix}` : "") + (location.hash || "");
+  }
+
+  function bindPostFilters({ state, categories, buttons, input, clear, reset, render }) {
+    const sync = () => {
+      const filters = readPostFilters();
+      state.category = categories.some((category) => category.slug === filters.category) ? filters.category : "all";
+      state.query = filters.query;
+      input.value = state.query;
+      if (clear) clear.hidden = !state.query;
+      for (const button of buttons) {
+        const active = (button.dataset.category || button.dataset.cat) === state.category;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      }
+      render();
+    };
+
+    const commit = () => {
+      window.history.replaceState(null, "", postFilterHref(state));
+      sync();
+    };
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        state.category = button.dataset.category || button.dataset.cat;
+        commit();
+      });
     }
-    if (hash.startsWith("#/favorites")) {
+    input.addEventListener("input", () => {
+      state.query = input.value;
+      window.history.replaceState(null, "", postFilterHref(state));
+      if (clear) clear.hidden = !state.query;
+      render();
+    });
+    clear?.addEventListener("click", () => {
+      state.query = "";
+      commit();
+      input.focus();
+    });
+    reset?.addEventListener("click", () => {
+      state.category = "all";
+      state.query = "";
+      commit();
+    });
+    return sync;
+  }
+
+  function relatedPosts(posts, current, limit = 2) {
+    const normalizeTag = (tag) => tag.trim().replace(/^#/, "").toLowerCase();
+    const tags = new Set((current.tags || []).map(normalizeTag));
+    const sharedTags = (post) => new Set((post.tags || []).map(normalizeTag).filter((tag) => tags.has(tag))).size;
+    const sameCategory = (post) => Boolean(current.categorySlug && current.categorySlug === post.categorySlug);
+    return posts
+      .filter((post) => post.slug !== current.slug && post.status !== "draft")
+      .map((post) => ({ post, tags: sharedTags(post), category: Number(sameCategory(post)) }))
+      .sort((a, b) => b.tags - a.tags || b.category - a.category)
+      .slice(0, limit)
+      .map(({ post }) => post);
+  }
+
+  function parseRoute(bySlug, location = window.location) {
+    const { hash = "", pathname = "/" } = location;
+    if (hash === "#/") return { name: "home", slug: null };
+    const routePath = hash.startsWith("#/") ? hash.slice(1) : pathname;
+    if (routePath.split("?")[0].replace(/\/$/, "") === "/favorites") {
       return { name: "favorites", slug: null };
     }
-    if (pathname.startsWith("/story/")) {
-      const slug = decodeURIComponent(pathname.slice("/story/".length).split("/")[0]);
-      if (bySlug.has(slug)) return { name: "story", slug };
+    if (routePath.startsWith("/story/")) {
+      try {
+        const requested = decodeURIComponent(routePath.slice("/story/".length).split(/[/?]/)[0]);
+        if (bySlug.has(requested)) return { name: "story", slug: requested };
+        for (const [slug, post] of bySlug) {
+          if (post.slugAliases?.includes(requested)) return { name: "story", slug };
+        }
+      } catch {
+        // Malformed fragments may come from older shared links.
+      }
       return { name: "home", slug: null, invalid: true };
-    }
-    if (pathname === "/favorites") {
-      return { name: "favorites", slug: null };
     }
     return { name: "home", slug: null };
+  }
+
+  function handleBlogLink(event, bySlug, render) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.("a[href]");
+    if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
+    const url = new URL(link.href, window.location.href);
+    if (url.origin !== window.location.origin || previewParams(url.search).toString() !== previewParams(window.location.search).toString() || url.hash) return;
+    if (url.pathname !== "/" && url.pathname !== "/favorites" && !/^\/story\/[^/]+$/.test(url.pathname)) return;
+    if (parseRoute(bySlug, url).invalid) return;
+    event.preventDefault();
+    window.history.pushState(null, "", blogHref(url.pathname));
+    render();
   }
 
   function filterPosts(posts, categorySlug, query) {
@@ -168,6 +269,7 @@
         post.category,
         post.keywords,
         ...(post.tags || []),
+        post.contentMd,
       ]
         .join(" ")
         .toLowerCase();
@@ -203,7 +305,12 @@
     renderMarkdown,
     createFavoritesStore,
     parseRoute,
+    blogHref,
+    handleBlogLink,
     filterPosts,
+    bindPostFilters,
+    postFilterHref,
+    relatedPosts,
     createToast,
     loadBootData,
   };

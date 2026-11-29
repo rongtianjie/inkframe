@@ -77,3 +77,9 @@ node cli/index.js whoami
 ```
 
 > 建议同时将 [SKILL.md](./SKILL.md) 安装到你的 Agent Skills 目录，以获得最佳的写作、草稿预览与安全操作引导。
+
+
+## 4. 更新已发布文章和同步 Markdown
+
+- `pull` 导出的 frontmatter 带 `updatedAt`。`push` 会用它检查远端版本，遇到版本冲突时先获取最新内容并合并。连续推送同一本地文件时可用 `push <file.md> --sync`，成功后会更新本地版本信息。
+- 已发布文章的地址默认固定。需要改地址时，可以通过后台编辑器的「修改已发布地址」操作，或使用 MCP 的 `update_post` 并传入 `newSlug`。已公开的旧地址会跳转到当前地址。

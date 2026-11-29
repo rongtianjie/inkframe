@@ -52,6 +52,7 @@ function serializePost(row, index = 0) {
   return {
     id: row.id,
     slug: row.slug,
+    slugAliases: row.slug_aliases || [],
     num: String(index + 1).padStart(2, "0"),
     title: row.title,
     featuredTitle,
@@ -75,6 +76,8 @@ function serializePost(row, index = 0) {
     isFeatured: Boolean(row.is_featured),
     publishedAt: row.published_at,
     updatedAt: row.updated_at,
+    firstPublishedAt: row.first_published_at || (row.status === "published" ? row.published_at : null),
+    draftPublishDate: row.draft_publish_date || null,
     date: formatDateDot(row.published_at),
   };
 }
@@ -82,6 +85,7 @@ function serializePost(row, index = 0) {
 async function getSiteData({
   includeDrafts = false,
   previewPostSlug = null,
+  previewPostId = null,
   previewTemplate = null,
 } = {}) {
   const templates = discoverTemplates();
@@ -98,41 +102,14 @@ async function getSiteData({
 
   const catsRes = await db.query(`
     SELECT c.id, c.name, c.slug, c.sort_order,
-           COUNT(p.id) FILTER (WHERE p.status = 'published')::int AS post_count
+           COUNT(p.id) FILTER (WHERE p.status = 'published' AND p.trashed_at IS NULL)::int AS post_count
     FROM categories c
     LEFT JOIN posts p ON p.category_id = c.id
     GROUP BY c.id
     ORDER BY c.sort_order ASC, c.id ASC
   `);
 
-  let postsRes;
-  if (includeDrafts) {
-    postsRes = await db.query(`
-      SELECT p.*, c.name AS category_name, c.slug AS category_slug
-      FROM posts p
-      LEFT JOIN categories c ON c.id = p.category_id
-      ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
-    `);
-  } else if (previewPostSlug) {
-    postsRes = await db.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM posts p
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.status = 'published' OR p.slug = $1
-       ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC`,
-      [previewPostSlug]
-    );
-  } else {
-    postsRes = await db.query(`
-      SELECT p.*, c.name AS category_name, c.slug AS category_slug
-      FROM posts p
-      LEFT JOIN categories c ON c.id = p.category_id
-      WHERE p.status = 'published'
-      ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC
-    `);
-  }
-
-  const posts = postsRes.rows.map((r, i) => serializePost(r, i));
+  const posts = await getVisiblePosts({ includeDrafts, previewPostSlug, previewPostId });
 
   return {
     activeTemplate,
@@ -141,6 +118,38 @@ async function getSiteData({
     categories: catsRes.rows,
     posts,
   };
+}
+
+async function getVisiblePosts({ includeDrafts, previewPostSlug, previewPostId, requestedSlug, requestedId } = {}) {
+  const params = [];
+  const conditions = ["p.trashed_at IS NULL"];
+  const matchesSlug = (slug) => {
+    params.push(slug);
+    return `(p.slug = $${params.length} OR EXISTS (
+      SELECT 1 FROM post_slug_aliases a WHERE a.post_id = p.id AND a.slug = $${params.length} AND a.is_public
+    ))`;
+  };
+  const matchesId = (id) => `p.id = $${params.push(id)}`;
+
+  if (!includeDrafts) {
+    const visibility = ["p.status = 'published'"];
+    if (previewPostId) visibility.push(matchesId(previewPostId));
+    else if (previewPostSlug) visibility.push(matchesSlug(previewPostSlug));
+    conditions.push(`(${visibility.join(" OR ")})`);
+  }
+  if (requestedId) conditions.push(matchesId(requestedId));
+  else if (requestedSlug) conditions.push(matchesSlug(requestedSlug));
+
+  const result = await db.query(
+    `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+            ARRAY(SELECT a.slug FROM post_slug_aliases a WHERE a.post_id = p.id AND a.is_public) AS slug_aliases
+     FROM posts p
+     LEFT JOIN categories c ON c.id = p.category_id
+     ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
+     ORDER BY p.is_featured DESC, p.published_at DESC, p.id DESC`,
+    params
+  );
+  return result.rows.map(serializePost);
 }
 
 router.get("/health", async (req, res) => {
@@ -173,39 +182,40 @@ router.get("/site", async (req, res, next) => {
     const data = await getSiteData({
       previewTemplate,
       previewPostSlug: previewPayload?.slug || null,
+      previewPostId: previewPayload?.postId || null,
     });
+    if (previewTemplate || previewPayload?.slug) res.set("Cache-Control", "private, no-store");
     res.json(data);
   } catch (err) {
     next(err);
   }
 });
 
+function findVisiblePost(posts, slug) {
+  return posts.find((post) => post.slug === slug || post.slugAliases?.includes(slug));
+}
+
 router.get("/posts/:slug", async (req, res, next) => {
   try {
-    const slug = decodeURIComponent(req.params.slug);
-    const preview = req.query.preview === "1";
-    const previewPayload = req.query.preview_token
-      ? verifyPreviewToken(String(req.query.preview_token))
-      : null;
-    let allowDraft = false;
-    if (previewPayload && (!previewPayload.slug || previewPayload.slug === slug)) {
-      allowDraft = true;
-    } else if (preview) {
-      const admin = await resolveSessionUser(req);
-      allowDraft = Boolean(admin);
-    }
-
-    const resPost = await db.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM posts p
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.slug = $1 ${allowDraft ? "" : "AND p.status = 'published'"}`,
-      [slug]
-    );
-    if (!resPost.rows[0]) {
+    const slug = req.params.slug;
+    const previewPayload = verifyPreviewToken(String(req.query.preview_token || ""));
+    const includeDrafts = req.query.preview === "1" && Boolean(await resolveSessionUser(req));
+    const signedId = previewPayload?.postId;
+    const matchesSignedPath = Boolean(signedId && previewPayload.slug === slug);
+    const posts = await getVisiblePosts({
+      includeDrafts,
+      previewPostSlug: previewPayload?.slug,
+      previewPostId: signedId,
+      requestedSlug: slug,
+      requestedId: matchesSignedPath ? signedId : null,
+    });
+    const post = posts[0];
+    if (includeDrafts || previewPayload?.slug) res.set("Cache-Control", "private, no-store");
+    if (!post) {
+      res.set("Cache-Control", "no-store");
       return res.status(404).json({ error: "文章不存在" });
     }
-    res.json({ post: serializePost(resPost.rows[0], 0) });
+    res.json({ post });
   } catch (err) {
     next(err);
   }
@@ -218,5 +228,6 @@ module.exports = {
   deepMergeSettings,
   mergeSettingsPatch,
   getSiteData,
+  findVisiblePost,
   serializePost,
 };

@@ -18,7 +18,8 @@ function formatLinks(client, links) {
 }
 
 async function resolveCategoryId(client, { categoryId, category } = {}) {
-  if (categoryId !== undefined && categoryId !== null && categoryId !== "") {
+  if (categoryId === null) return null;
+  if (categoryId !== undefined && categoryId !== "") {
     return Number(categoryId);
   }
   if (!category) return undefined;
@@ -29,6 +30,7 @@ async function resolveCategoryId(client, { categoryId, category } = {}) {
     (c) => c.name.toLowerCase() === target || c.slug.toLowerCase() === target
   );
   if (!matched) {
+    if (target === "未分类") return null;
     const available = (res.categories || []).map((c) => `${c.name}(${c.slug})`).join("、");
     throw new Error(`未找到分类 "${category}"。当前可用分类：${available || "无"}`);
   }
@@ -213,7 +215,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "delete_post",
-    description: "永久删除远端文章（需要 delete 权限，且必须显式传 confirm=true）。",
+    description: "将远端文章移入回收站（需要 posts:delete 权限，且必须显式传 confirm=true）。",
     inputSchema: {
       type: "object",
       required: ["confirm"],
@@ -718,6 +720,7 @@ async function executeOperation(client, name, args = {}) {
 
       const payload = cleanPostPayload({
         slug: args.newSlug,
+        renameSlug: args.newSlug ? true : undefined,
         title: args.title,
         contentMd,
         deck: args.deck,
@@ -790,11 +793,6 @@ async function executeOperation(client, name, args = {}) {
       const baseDir = path.dirname(absPath);
       const cache = new Map();
 
-      const categoryId = await resolveCategoryId(client, {
-        categoryId: fm.categoryId,
-        category: fm.category,
-      });
-
       let targetId = args.id || (fm.id ? Number(fm.id) : null);
       const updateBySlug = args.updateBySlug !== false;
       if (!targetId && updateBySlug && fm.slug) {
@@ -805,6 +803,21 @@ async function executeOperation(client, name, args = {}) {
           if (err.status !== 404) throw err;
         }
       }
+
+      const expectedUpdatedAt = targetId && fm.updatedAt ? String(fm.updatedAt) : undefined;
+      if (expectedUpdatedAt) {
+        const { post } = await client.getPost(targetId);
+        if (new Date(expectedUpdatedAt).getTime() !== new Date(post.updatedAt).getTime()) {
+          const error = new Error(`远端文章已更新（${post.updatedAt}）。请获取最新版本并合并后重试。`);
+          error.status = 409;
+          throw error;
+        }
+      }
+
+      const categoryId = await resolveCategoryId(client, {
+        categoryId: fm.categoryId,
+        category: fm.category,
+      });
 
       const nextStatus = args.status || (fm.status === "published" || fm.status === "draft" ? fm.status : undefined);
       const rawCover = fm.coverImage || fm.image;
@@ -884,6 +897,7 @@ async function executeOperation(client, name, args = {}) {
         isFeatured: fm.isFeatured,
         status: nextStatus || (targetId && !createdNew ? undefined : "draft"),
         publishedAt: fm.publishedAt,
+        expectedUpdatedAt,
       });
 
       const res = targetId

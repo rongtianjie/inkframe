@@ -31,14 +31,14 @@
         <div class="m-progress" id="m-progress" hidden><span></span></div>
         <header class="m-header">
           <div class="m-container m-header-inner">
-            <a class="m-brand" href="#/">
+            <a class="m-brand" href="${esc(Core.blogHref("/"))}">
               <span>${esc(site.brandName || "Blog")}${esc(site.brandDot ?? ".")}</span>
               ${site.brandSub ? `<span class="m-brand-sub">${esc(site.brandSub)}</span>` : ""}
             </a>
             <nav class="m-nav">
-              <a href="#/" data-nav="home">文章</a>
-              <a href="#/" data-scroll="m-about">关于</a>
-              <a href="#/favorites" data-nav="favorites">收藏<span class="m-fav-badge" id="fav-count">0</span></a>
+              <a href="${esc(Core.blogHref("/"))}" data-nav="home">文章</a>
+              <a href="${esc(Core.blogHref("/"))}" data-scroll="m-about">关于</a>
+              <a href="${esc(Core.blogHref("/favorites"))}" data-nav="favorites">收藏<span class="m-fav-badge" id="fav-count">0</span></a>
             </nav>
           </div>
         </header>
@@ -51,7 +51,7 @@
               <p class="m-hero-desc">${nl2br(hero.asideText || "")}</p>
               ${
                 featured
-                  ? `<a class="m-featured" href="#/story/${encodeURIComponent(featured.slug)}">
+                  ? `<a class="m-featured" href="${esc(Core.blogHref(`/story/${encodeURIComponent(featured.slug)}`))}">
                       <div>
                         <span class="m-featured-badge">置顶推荐 · ${esc(featured.date)}</span>
                         <h2>${esc(featured.title)}</h2>
@@ -73,7 +73,7 @@
                   })
                   .join("")}
               </div>
-              <input class="m-search" id="m-search" type="search" placeholder="搜索文章标题或关键词...">
+              <input class="m-search" id="m-search" type="search" placeholder="搜索标题、正文或标签">
             </div>
 
             <ul class="m-list" id="m-list"></ul>
@@ -112,7 +112,7 @@
 
           <section id="m-favorites" class="m-article" hidden>
             <div class="m-article-top">
-              <a class="m-back" href="#/">← 返回文章列表</a>
+              <a class="m-back" href="${esc(Core.blogHref("/"))}">← 返回文章列表</a>
             </div>
             <h1 class="m-article-title">我的收藏</h1>
             <p class="m-hero-desc" style="margin-bottom:24px;">收藏记录保存在当前浏览器的本地存储中。</p>
@@ -139,7 +139,7 @@
                 ${post.place ? `<span>${esc(post.place)}</span>` : ""}
                 <span>${esc(post.readTime)}阅读</span>
               </div>
-              <a href="#/story/${encodeURIComponent(post.slug)}">
+              <a href="${esc(Core.blogHref(`/story/${encodeURIComponent(post.slug)}`))}">
                 <h3 class="m-item-title">${esc(post.title)}</h3>
                 <p class="m-item-excerpt">${esc(post.excerpt || post.deck)}</p>
               </a>
@@ -171,7 +171,7 @@
         const el = document.getElementById("m-article");
         el.innerHTML = `
           <div class="m-article-top">
-            <a class="m-back" href="#/">← 返回文章列表</a>
+            <a class="m-back" href="${esc(Core.blogHref("/"))}">← 返回文章列表</a>
             <button class="m-save-btn${saved ? " is-saved" : ""}" type="button" data-save="${esc(post.slug)}">${saved ? "已收藏" : "收藏本篇"}</button>
           </div>
           <h1 class="m-article-title">${esc(post.title)}</h1>
@@ -222,7 +222,7 @@
       function renderRoute() {
         let route = Core.parseRoute(bySlug);
         if (route.invalid) {
-          window.history.replaceState(null, "", "#/");
+          window.history.replaceState(null, "", Core.blogHref("/"));
           route = { name: "home", slug: null };
         }
         state.route = route;
@@ -246,28 +246,19 @@
           window.scrollTo(0, 0);
         } else {
           document.title = HOME_TITLE;
+          syncFilters();
         }
         updateProgress();
       }
 
-      renderList();
+      const syncFilters = Core.bindPostFilters({
+        state, categories,
+        buttons: document.querySelectorAll(".m-filter"),
+        input: document.getElementById("m-search"),
+        render: renderList,
+      });
       updateFavCount();
       renderRoute();
-
-      document.getElementById("m-filters").addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-cat]");
-        if (!btn) return;
-        state.category = btn.dataset.cat;
-        document.querySelectorAll(".m-filter").forEach((b) => {
-          b.classList.toggle("is-active", b.dataset.cat === state.category);
-        });
-        renderList();
-      });
-
-      document.getElementById("m-search").addEventListener("input", (e) => {
-        state.query = e.target.value;
-        renderList();
-      });
 
       document.addEventListener("click", (e) => {
         const saveBtn = e.target.closest("[data-save]");
@@ -286,7 +277,8 @@
           e.preventDefault();
           const targetId = scrollLink.dataset.scroll;
           if (state.route.name !== "home") {
-            window.location.hash = "#/";
+            window.history.pushState(null, "", Core.blogHref("/"));
+            renderRoute();
             setTimeout(() => document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" }), 60);
           } else {
             document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" });
@@ -294,6 +286,8 @@
         }
       });
 
+      window.addEventListener("click", (event) => Core.handleBlogLink(event, bySlug, renderRoute));
+      window.addEventListener("popstate", renderRoute);
       window.addEventListener("hashchange", renderRoute);
       window.addEventListener("scroll", updateProgress, { passive: true });
     })

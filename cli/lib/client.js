@@ -44,7 +44,8 @@ class FieldNotesClient {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data.error || `HTTP ${res.status}`;
+      const version = res.status === 409 && data.currentUpdatedAt ? `（当前版本 ${data.currentUpdatedAt}）` : "";
+      const msg = (data.error || `HTTP ${res.status}`) + version;
       const error = new Error(msg);
       error.status = res.status;
       error.data = data;

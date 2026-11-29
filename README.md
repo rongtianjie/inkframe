@@ -95,9 +95,6 @@ docker compose logs -f app
 # 停止服务（保留数据库与上传图片卷）
 docker compose down
 
-# 备份 PostgreSQL 数据
-docker compose exec postgres pg_dump -U blog blog > backup.sql
-
 # 本地语法检查（服务端 + CLI/MCP）
 npm run check
 ```

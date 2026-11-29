@@ -120,10 +120,11 @@ function verifySessionToken(token) {
   return payload;
 }
 
-function createPreviewToken({ slug = null, template = null, ttlMs = PREVIEW_TTL_MS } = {}) {
+function createPreviewToken({ slug = null, postId = null, template = null, ttlMs = PREVIEW_TTL_MS } = {}) {
   return createSignedPayload({
     type: "preview",
     slug: slug || null,
+    postId,
     template: template || null,
     exp: Date.now() + ttlMs,
   });

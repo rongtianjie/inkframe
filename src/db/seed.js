@@ -439,8 +439,10 @@ async function seed() {
     console.log("[seed] Created initial categories");
   }
 
-  const postCount = await db.query("SELECT COUNT(*)::int AS count FROM posts");
-  if (postCount.rows[0].count === 0 && categoryMap.size > 0) {
+  const postCount = await db.query(
+    "SELECT EXISTS (SELECT 1 FROM posts UNION ALL SELECT 1 FROM post_slug_aliases) AS has_post_history"
+  );
+  if (!postCount.rows[0].has_post_history && categoryMap.size > 0) {
     for (const post of SEED_POSTS) {
       const categoryId = categoryMap.get(post.categorySlug) || null;
       await db.query(
@@ -448,12 +450,12 @@ async function seed() {
           slug, title, featured_title, deck, excerpt, content_md,
           category_id, tags, place, place_char, coords,
           cover_image, cover_alt, hero_caption, notes, keywords,
-          read_time, status, is_featured, published_at
+          read_time, status, is_featured, published_at, first_published_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6,
           $7, $8, $9, $10, $11,
           $12, $13, $14, $15, $16,
-          $17, 'published', $18, $19
+          $17, 'published', $18, $19, $19
         )`,
         [
           post.slug,

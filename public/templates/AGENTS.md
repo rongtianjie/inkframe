@@ -82,7 +82,7 @@ public/templates/<template-id>/
 | `Core.renderMarkdown(mdText)` | 使用 `marked`（GFM）+ `DOMPurify` 安全渲染 Markdown；自动将独立段落图片升级为 `<figure><div class="cover"><img loading="lazy" decoding="async"></div><figcaption>...</figcaption></figure>`，并为外链添加 `target="_blank" rel="noopener noreferrer"` |
 | `Core.createFavoritesStore(posts)` | 基于 `localStorage`（键名 `Core.FAV_KEY`）创建收藏状态库，提供 `has(slug)`、`size()`、`toggle(slug)`、`reloadFromStorage()` |
 | `Core.parseRoute(bySlug)` | 解析 `#/story/:slug`、`#/favorites` 以及服务端直出路径 `/story/:slug`、`/favorites`，返回 `{ name: "home" \| "story" \| "favorites", slug, invalid? }` |
-| `Core.filterPosts(posts, categorySlug, query)` | 按分类（`"all"` 或 `categorySlug`）和关键词（匹配 `title`、`deck`、`excerpt`、`place`、`category`、`keywords`、`tags`）过滤文章 |
+| `Core.filterPosts(posts, categorySlug, query)` | 按分类（`"all"` 或 `categorySlug`）和关键词（匹配 `title`、`deck`、`excerpt`、`place`、`category`、`keywords`、`tags`、`contentMd`）过滤文章 |
 | `Core.createToast(selector)` | 返回 `showToast(msg)`，对指定元素切换 `.is-visible` 类并在 2.2s 后自动隐藏 |
 
 ---
@@ -129,9 +129,11 @@ const data = await Core.loadBootData();
    - **文章详情视图**：返回首页按钮、收藏按钮及状态联动、文章元信息（作者/日期/分类/阅读时长/可选地点）、封面图（若存在）、`Core.renderMarkdown(post.contentMd)` 正文渲染区、切换文章时滚动回顶部、动态更新 `document.title`。
    - **我的收藏视图**：通过 `Core.createFavoritesStore(posts)` 展示已收藏文章、支持在列表/详情/收藏页任意位置切换收藏并实时更新导航栏收藏计数徽标、无收藏时的空状态提示（并引导回到首页文章区）。
 2. **路由与预览兼容**：
-   - 使用 `Core.parseRoute(bySlug)` 响应页面初始加载与 `hashchange` 事件；当 `route.invalid` 为真时回退至 `#/`（`history.replaceState(null, "", "#/")`）。
-   - 必须能在后台弹窗 `iframe`（`/?preview_template=<id>`）及带签名的独立预览链接下正常渲染，不依赖特定域名或管理员 Cookie。
-   - 当用户通过服务端直出 URL（如 `/story/<slug>` 或 `/favorites`）进入页面并点击“返回首页”时，若仅改 `location.hash = "#/"`，`parseRoute` 仍会命中 `location.pathname`；建议点击返回首页链接时若 `pathname !== "/"` 则通过 `history.pushState(null, "", "/#/")` 或跳转 `"/"` 清理路径。
+   - 公开文章和收藏使用 `Core.blogHref("/story/<slug>")` 和 `Core.blogHref("/favorites")` 生成地址，URL 插值时继续转义。此函数会保留预览和文章筛选所需的查询参数。
+   - 使用 `Core.parseRoute(bySlug)` 响应初始加载和旧 hash 链接。如果模板通过 `history.pushState` 切换视图，随后主动渲染，并在 `popstate` 时恢复视图。
+   - 可将普通同站点击交给 `Core.handleBlogLink(event, bySlug, renderRoute)`，在地址更新时保留当前筛选和列表状态。新标签页、直接访问及刷新仍会走页面路由。
+   - 返回首页应使用 `Core.blogHref("/")`。直接访问不存在的文章由服务端返回 404，旧的无效 hash 链接可在模板内返回首页。
+   - 后台主题 iframe 和签名预览应正常渲染，预览链接可在没有管理员 Cookie 的浏览器打开。
 3. **安全与零报错兜底**：
    - **防 XSS**：所有插值文本必须经过 `Core.esc()` 或 `Core.nl2br()`，所有图片 `src` 与链接 `href` 必须经过 `Core.safeUrl()`；禁止直接拼接未转义的 `post` / `settings` 字段。
    - **空值与异常兜底**：

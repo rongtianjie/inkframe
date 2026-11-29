@@ -67,7 +67,7 @@ async function resolveUploadTarget(db, input = {}) {
       err.status = 400;
       throw err;
     }
-    const found = await db.query("SELECT id, slug FROM posts WHERE id = $1", [postId]);
+    const found = await db.query("SELECT id, slug FROM posts WHERE id = $1 AND trashed_at IS NULL", [postId]);
     if (!found.rows[0]) {
       const err = new Error("目标文章不存在");
       err.status = 404;
@@ -92,7 +92,7 @@ async function resolveUploadTarget(db, input = {}) {
 
     const rawTrimmed = safeDecodeURIComponent(String(rawPostSlug).trim());
     const existing = await db.query(
-      "SELECT id, slug FROM posts WHERE slug = $1 OR slug = $2 LIMIT 1",
+      "SELECT id, slug FROM posts WHERE trashed_at IS NULL AND (slug = $1 OR slug = $2) LIMIT 1",
       [rawTrimmed, cleaned]
     );
     if (existing.rows[0]) {
@@ -160,9 +160,53 @@ function extractReferencedUploadUrls(coverImage, contentMd) {
   return Array.from(urls);
 }
 
+function uploadPathKey(url) {
+  return safeDecodeURIComponent(url.split(/[?#]/, 1)[0]);
+}
+
+async function findMediaReferences(db, urls, excludePostId = null) {
+  const byUrl = new Map(urls.map((url) => [url, []]));
+  const byPath = new Map(urls.map((url) => [uploadPathKey(url), byUrl.get(url)]));
+  if (!byPath.size) return byUrl;
+
+  const record = (value, reference) => {
+    const matches = new Set();
+    for (const url of extractReferencedUploadUrls("", value)) {
+      const entries = byPath.get(uploadPathKey(url));
+      if (entries) matches.add(entries);
+    }
+    for (const entries of matches) entries.push(reference);
+  };
+
+  const { rows: posts } = await db.query(
+    `SELECT id, title, cover_image, content_md, trashed_at FROM posts
+     WHERE id IS DISTINCT FROM $1::int
+       AND (strpos(cover_image, '/uploads/') > 0 OR strpos(content_md, '/uploads/') > 0)
+     ORDER BY id`,
+    [excludePostId]
+  );
+  for (const post of posts) {
+    const reference = { id: post.id, title: post.title, trashed: Boolean(post.trashed_at) };
+    record(post.cover_image, { ...reference, field: "image" });
+    record(post.content_md, { ...reference, field: "contentMd" });
+  }
+
+  const { rows: [site] } = await db.query("SELECT settings FROM site_settings WHERE id = 1");
+  const scanSetting = (value, field) => {
+    if (typeof value === "string") record(value, { field });
+    else if (value && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        scanSetting(item, field ? `${field}.${key}` : key);
+      }
+    }
+  };
+  scanSetting(site?.settings, "");
+  return byUrl;
+}
+
 async function archivePostMedia(
   db,
-  { postId, targetSlug, coverImage = "", contentMd = "", includeDraftOnly = false }
+  { postId, targetSlug, coverImage = "", contentMd = "", includeDraftOnly = false, mediaCopies }
 ) {
   const targetFolder = sanitizeMediaFolder(targetSlug) || `post-${postId}`;
   const refs = extractReferencedUploadUrls(coverImage, contentMd);
@@ -193,17 +237,21 @@ async function archivePostMedia(
   const res = await db.query(
     `SELECT id, filename, url, folder, post_id
      FROM media
-     WHERE url = ANY($1::text[]) AND post_id IS NULL`,
+     WHERE url = ANY($1::text[]) AND post_id IS NULL
+     ORDER BY id FOR UPDATE`,
     [Array.from(lookupVariants)]
   );
 
+  const candidates = res.rows.filter((row) =>
+    row.folder !== COMMON_FOLDER && (!includeDraftOnly || row.folder === DRAFTS_FOLDER)
+  );
+  const shared = await findMediaReferences(db, candidates.map((row) => row.url), postId);
   const replacements = new Map();
   let movedCount = 0;
   let linkedCount = 0;
 
-  for (const row of res.rows) {
-    if (row.folder === COMMON_FOLDER) continue;
-    if (includeDraftOnly && row.folder !== DRAFTS_FOLDER) continue;
+  for (const row of candidates) {
+    if (shared.get(row.url).length) continue;
 
     const basename = path.posix.basename(row.filename);
     const oldSrc = safeResolveUploadPath(row.filename);
@@ -219,8 +267,14 @@ async function archivePostMedia(
     const newDest = safeResolveUploadPath(newFilename);
 
     if (fs.existsSync(oldSrc)) {
-      moveFileSyncCrossDevice(oldSrc, newDest);
-      cleanupEmptyUploadDir(path.dirname(oldSrc));
+      if (mediaCopies) {
+        fs.mkdirSync(path.dirname(newDest), { recursive: true });
+        fs.copyFileSync(oldSrc, newDest, fs.constants.COPYFILE_EXCL);
+        mediaCopies.push({ source: oldSrc, destination: newDest });
+      } else {
+        moveFileSyncCrossDevice(oldSrc, newDest);
+        cleanupEmptyUploadDir(path.dirname(oldSrc));
+      }
     }
 
     await db.query(
@@ -270,4 +324,5 @@ module.exports = {
   moveFileSyncCrossDevice,
   cleanupEmptyUploadDir,
   archivePostMedia,
+  findMediaReferences,
 };

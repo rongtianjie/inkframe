@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const { resolveSessionUser, verifyPreviewToken } = require("../middleware/auth");
-const { getSiteData, discoverTemplates, isValidTemplate } = require("./public");
+const { getSiteData, findVisiblePost, discoverTemplates, isValidTemplate } = require("./public");
 
 const router = express.Router();
 
@@ -54,29 +54,66 @@ async function renderBlogShell(req, res, next) {
     const siteData = await getSiteData({
       includeDrafts,
       previewPostSlug,
+      previewPostId: previewPayload?.postId,
       previewTemplate,
     });
-    const tpl = siteData.activeTemplate;
+    const { slug } = req.params;
+    let post = slug ? findVisiblePost(siteData.posts, slug) : null;
+    if (slug && previewPayload?.postId && previewPayload.slug === slug) {
+      post = siteData.posts.find((item) => item.id === previewPayload.postId);
+    }
+    const isPreview = Boolean(previewTemplate || includeDrafts || previewPostSlug);
+    if (isPreview) {
+      res.set("Cache-Control", "private, no-store");
+      res.set("X-Robots-Tag", "noindex, nofollow");
+      res.set("Referrer-Policy", "no-referrer");
+    }
+    if (slug && !post) {
+      res.set("Cache-Control", "no-store");
+      return res.status(404).type("html").send(
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>文章不存在</title><h1>文章不存在或尚未公开</h1><a href="/">返回首页</a></html>'
+      );
+    }
+    if (post && post.slug !== slug) {
+      if (!isPreview) res.set("Cache-Control", "no-cache");
+      const query = isPreview ? new URLSearchParams(req.query).toString() : "";
+      return res.redirect(isPreview ? 302 : 301, `/story/${encodeURIComponent(post.slug)}${query ? `?${query}` : ""}`);
+    }
+
+    const tpl = encodeURIComponent(siteData.activeTemplate);
     const siteMeta = siteData.settings.site || {};
+    const siteTitle = siteMeta.title || "个人博客";
+    const title = post ? `${post.title} — ${siteTitle}` : siteTitle;
+    const description = post ? post.excerpt || post.deck || siteMeta.description : siteMeta.description;
+    let imageTag = "";
+    if (post?.image) {
+      try {
+        const image = new URL(post.image, `${req.protocol}://${req.get("host")}`);
+        if (["http:", "https:"].includes(image.protocol)) {
+          imageTag = `<meta property="og:image" content="${escapeHtml(image.href)}">`;
+        }
+      } catch {
+        // A malformed cover does not prevent reading the article.
+      }
+    }
 
+    const values = {
+      SITE_TITLE: escapeHtml(title),
+      SITE_DESCRIPTION: escapeHtml(description),
+      OG_TYPE: post ? "article" : "website",
+      OG_IMAGE: imageTag,
+      THEME_COLOR: escapeHtml(siteMeta.themeColor || "#f6f1e7"),
+      FAVICON: escapeHtml(siteMeta.favicon || "/favicon.svg"),
+      TEMPLATE_KEY: tpl,
+      TEMPLATE_CSS: `/templates/${tpl}/template.css`,
+      TEMPLATE_JS: `/templates/${tpl}/template.js`,
+      BOOT_DATA: `<script>window.__BLOG_BOOT__ = ${JSON.stringify(siteData).replace(/</g, "\\u003c")};</script>`,
+    };
     const templatePath = path.join(config.publicDir, "index.html");
-    let html = fs.readFileSync(templatePath, "utf8");
-
-    const bootScript = `<script>window.__BLOG_BOOT__ = ${JSON.stringify(siteData).replace(/</g, "\\u003c")};</script>`;
-    const title = escapeHtml(siteMeta.title || "个人博客");
-    const desc = escapeHtml(siteMeta.description || "");
-    const themeColor = escapeHtml(siteMeta.themeColor || "#f6f1e7");
-    const favicon = escapeHtml(siteMeta.favicon || "/favicon.svg");
-
-    html = html
-      .replace("{{SITE_TITLE}}", title)
-      .replace("{{SITE_DESCRIPTION}}", desc)
-      .replace("{{THEME_COLOR}}", themeColor)
-      .replace("{{FAVICON}}", favicon)
-      .replace("{{TEMPLATE_KEY}}", escapeHtml(tpl))
-      .replace("{{TEMPLATE_CSS}}", `/templates/${encodeURIComponent(tpl)}/template.css`)
-      .replace("{{TEMPLATE_JS}}", `/templates/${encodeURIComponent(tpl)}/template.js`)
-      .replace("{{BOOT_DATA}}", bootScript);
+    const html = fs.readFileSync(templatePath, "utf8").replace(
+      /\{\{([A-Z_]+)\}\}/g,
+      (placeholder, key) => values[key] ?? placeholder
+    );
 
     res.type("html").send(html);
   } catch (err) {

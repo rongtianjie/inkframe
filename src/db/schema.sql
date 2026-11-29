@@ -47,6 +47,19 @@ CREATE TABLE IF NOT EXISTS posts (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS first_published_at TIMESTAMPTZ;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS draft_publish_date TIMESTAMPTZ;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS trashed_at TIMESTAMPTZ;
+UPDATE posts SET first_published_at = published_at
+WHERE status = 'published' AND first_published_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS post_slug_aliases (
+  slug TEXT PRIMARY KEY,
+  post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  is_public BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE INDEX IF NOT EXISTS idx_post_slug_aliases_post_id ON post_slug_aliases (post_id);
+
 CREATE INDEX IF NOT EXISTS idx_posts_status_published ON posts (status, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_category ON posts (category_id);
 

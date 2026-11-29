@@ -4,12 +4,8 @@
   const root = document.getElementById("admin-root");
   const toastEl = document.getElementById("admin-toast");
 
-  const turndown = window.TurndownService
-    ? new window.TurndownService({
-        headingStyle: "atx",
-        codeBlockStyle: "fenced",
-        bulletListMarker: "-",
-      })
+  const turndown = window.EditorMarkdown && window.TurndownService && window.marked
+    ? window.EditorMarkdown.createConverter(window.TurndownService)
     : null;
 
   function esc(val) {
@@ -38,7 +34,9 @@
     const res = await fetch(url, opts);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `请求失败 (${res.status})`);
+      const error = new Error(data.error || `请求失败 (${res.status})`);
+      error.details = data;
+      throw error;
     }
     return data;
   }
@@ -90,15 +88,13 @@
     return out.join("");
   }
 
-  function htmlToMd(html) {
-    if (!turndown) return html;
-    return turndown.turndown(String(html || "")).trim();
-  }
-
   const state = {
     user: null,
     tab: "posts",
     posts: [],
+    trashedPosts: [],
+    trashView: false,
+    postFilters: { query: "", status: "", category: "" },
     categories: [],
     media: [],
     mediaFolders: [],
@@ -110,8 +106,25 @@
     settingsData: null,
     editingPost: null,
     editorMode: "markdown",
+    editorSession: null,
     modalHTML: "",
   };
+
+  function canLeaveEditor() {
+    if (!state.editorSession) return true;
+    if (state.editorSession.saving) return false;
+    if (!state.editorSession.isDirty()) return true;
+    return confirm(state.editorSession.flushRecovery()
+      ? "有未保存的修改。离开后可以在此浏览器恢复，仍要离开吗？"
+      : "浏览器无法保存恢复稿。离开会丢失未保存的修改，仍要离开吗？");
+  }
+
+  window.addEventListener("beforeunload", (event) => {
+    if (!state.editorSession?.isDirty() && !state.editorSession?.saving) return;
+    state.editorSession?.flushRecovery();
+    event.preventDefault();
+    event.returnValue = "";
+  });
 
   async function loadAllAdminData() {
     const [postsRes, catsRes, settingsRes, mediaRes, tokensRes] = await Promise.all([
@@ -214,6 +227,9 @@
 
     root.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (!canLeaveEditor()) return;
+        state.editorSession?.stopRecoveryTimer();
+        state.editorSession = null;
         state.tab = btn.dataset.tab;
         if (state.tab !== "editor") state.editingPost = null;
         renderApp();
@@ -221,8 +237,13 @@
     });
 
     document.getElementById("logout-btn").addEventListener("click", async () => {
+      if (!canLeaveEditor()) return;
       await api("/api/auth/logout", { method: "POST" });
       state.user = null;
+      state.editorSession?.stopRecoveryTimer();
+      state.editorSession = null;
+      state.editingPost = null;
+      state.tab = "posts";
       renderLogin();
       toast("已退出登录");
     });
@@ -240,10 +261,40 @@
   /* ======================= 1. Posts List ======================= */
 
   function renderPostsTab(main) {
+    const inTrash = state.trashView;
+    const posts = inTrash ? state.trashedPosts : state.posts;
+    const filters = state.postFilters;
     main.innerHTML = `
       <div class="page-header">
-        <h1>文章管理（${state.posts.length}）</h1>
-        <button class="btn btn-primary" id="new-post-btn" type="button">+ 新建文章</button>
+        <h1>${inTrash ? "文章回收站" : "文章管理"}（${posts.length}）</h1>
+        <div class="post-list-actions">
+          <button class="btn" id="post-trash-toggle" type="button">${inTrash ? "返回文章管理" : "回收站"}</button>
+          ${inTrash ? "" : '<button class="btn btn-primary" id="new-post-btn" type="button">+ 新建文章</button>'}
+        </div>
+      </div>
+      <div class="card">
+        <div class="grid-3">
+          <div class="field">
+            <label for="posts-query">搜索文章</label>
+            <input class="input" id="posts-query" type="search" value="${esc(filters.query)}" placeholder="标题、地址或关键词">
+          </div>
+          <div class="field">
+            <label for="posts-status">发布状态</label>
+            <select class="select" id="posts-status">
+              <option value="">全部状态</option>
+              <option value="draft"${filters.status === "draft" ? " selected" : ""}>草稿</option>
+              <option value="published"${filters.status === "published" ? " selected" : ""}>已发布</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="posts-category">文章分类</label>
+            <select class="select" id="posts-category">
+              <option value="">全部分类</option>
+              <option value="uncategorized"${filters.category === "uncategorized" ? " selected" : ""}>未分类</option>
+              ${state.categories.map((category) => `<option value="${category.id}"${filters.category === String(category.id) ? " selected" : ""}>${esc(category.name)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
       </div>
       <div class="card table-wrap">
         <table>
@@ -251,46 +302,75 @@
             <tr>
               <th>标题</th>
               <th>分类</th>
-              <th>状态</th>
-              <th>发布日期</th>
-              <th style="width:220px;">操作</th>
+              <th>${inTrash ? "移入前状态" : "状态"}</th>
+              <th>${inTrash ? "移入时间" : "发布日期"}</th>
+              <th style="width:240px;">操作</th>
             </tr>
           </thead>
-          <tbody>
-            ${
-              state.posts.length
-                ? state.posts
-                    .map(
-                      (p) => `
-                  <tr>
-                    <td>
-                      <strong>${esc(p.title)}</strong>
-                      ${p.isFeatured ? '<span class="badge badge-feat">精选置顶</span>' : ""}
-                      <div style="font-size:12px;color:var(--a-muted);">/${esc(p.slug)} · ${esc(p.readTime)}</div>
-                    </td>
-                    <td>${esc(p.category || "未分类")}</td>
-                    <td>
-                      <span class="badge ${p.status === "published" ? "badge-pub" : "badge-draft"}">
-                        ${p.status === "published" ? "已发布" : "草稿"}
-                      </span>
-                    </td>
-                    <td>${esc(p.date)}</td>
-                    <td>
-                      <button class="btn btn-sm" data-edit-id="${p.id}" type="button">编辑</button>
-                      <button class="btn btn-sm" data-toggle-status="${p.id}" type="button">${p.status === "published" ? "转草稿" : "发布"}</button>
-                      <button class="btn btn-sm btn-danger" data-del-id="${p.id}" type="button">删除</button>
-                    </td>
-                  </tr>`
-                    )
-                    .join("")
-                : `<tr><td colspan="5" style="text-align:center;color:var(--a-muted);padding:32px;">暂无文章，点击右上角「新建文章」开始创作。</td></tr>`
-            }
-          </tbody>
+          <tbody id="post-rows"></tbody>
         </table>
       </div>
     `;
 
-    document.getElementById("new-post-btn").addEventListener("click", () => {
+    const rows = main.querySelector("#post-rows");
+    function renderRows() {
+      const query = filters.query.trim().toLowerCase();
+      const visible = posts.filter((post) => {
+        const category = post.categoryId == null ? "uncategorized" : String(post.categoryId);
+        return (!filters.status || filters.status === post.status) &&
+          (!filters.category || filters.category === category) &&
+          (!query || [post.title, post.slug, post.deck, post.excerpt, post.place, post.keywords, ...(post.tags || [])]
+            .some((value) => String(value || "").toLowerCase().includes(query)));
+      });
+      const empty = posts.length ? "没有符合条件的文章。" : inTrash ? "回收站为空。" : "暂无文章。";
+      rows.innerHTML = visible.length ? visible.map((post) => `
+        <tr>
+          <td>
+            <strong>${esc(post.title)}</strong>
+            ${!inTrash && post.isFeatured ? '<span class="badge badge-feat">精选置顶</span>' : ""}
+            <div style="font-size:12px;color:var(--a-muted);">/${esc(post.slug)} · ${esc(post.readTime)}</div>
+          </td>
+          <td>${esc(post.category || "未分类")}</td>
+          <td><span class="badge ${post.status === "published" ? "badge-pub" : "badge-draft"}">
+            ${post.status === "published" ? "已发布" : "草稿"}
+          </span></td>
+          <td>${esc(inTrash ? new Date(post.trashedAt).toLocaleString("zh-CN") : post.date)}</td>
+          <td>${inTrash
+            ? `<button class="btn btn-sm" data-post-action="restore" data-id="${post.id}" type="button">恢复</button>`
+            : `<button class="btn btn-sm" data-post-action="edit" data-id="${post.id}" type="button">编辑</button>
+               <button class="btn btn-sm" data-post-action="status" data-id="${post.id}" type="button">${post.status === "published" ? "转草稿" : "发布"}</button>
+               <button class="btn btn-sm btn-danger" data-post-action="trash" data-id="${post.id}" type="button">移入回收站</button>`
+          }</td>
+        </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:var(--a-muted);padding:32px;">${empty}</td></tr>`;
+    }
+
+    for (const [id, key, event] of [
+      ["posts-query", "query", "input"],
+      ["posts-status", "status", "change"],
+      ["posts-category", "category", "change"],
+    ]) {
+      main.querySelector(`#${id}`).addEventListener(event, (event) => {
+        filters[key] = event.target.value;
+        renderRows();
+      });
+    }
+    renderRows();
+
+    main.querySelector("#post-trash-toggle").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        if (!inTrash) state.trashedPosts = (await api("/api/admin/posts?trashed=true")).posts || [];
+        state.trashView = !inTrash;
+        if (state.tab === "posts") renderApp();
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    main.querySelector("#new-post-btn")?.addEventListener("click", () => {
       state.editingPost = {
         id: null,
         title: "",
@@ -308,53 +388,59 @@
         heroCaption: "",
         notes: [],
         keywords: "",
-        status: "published",
+        status: "draft",
         isFeatured: false,
-        publishedAt: new Date().toISOString().slice(0, 10),
+        publishedAt: null,
       };
       state.editorMode = "markdown";
       state.tab = "editor";
       renderApp();
     });
 
-    main.querySelectorAll("[data-edit-id]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.editId);
-        const res = await api(`/api/admin/posts/${id}`);
-        const p = res.post;
-        p.publishedAt = p.publishedAt ? new Date(p.publishedAt).toISOString().slice(0, 10) : "";
-        state.editingPost = p;
-        state.editorMode = "markdown";
-        state.tab = "editor";
-        renderApp();
-      });
-    });
+    rows.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-post-action]");
+      if (!button) return;
+      const post = posts.find((item) => item.id === Number(button.dataset.id));
+      if (!post) return;
+      const route = `/api/admin/posts/${post.id}`;
+      const action = button.dataset.postAction;
+      const publish = post.status !== "published";
+      const confirmation = {
+        status: publish ? "确定公开发布这篇文章吗？" : "确定撤回这篇文章吗？",
+        trash: "确定将文章移入回收站吗？已发布文章会暂时下线。",
+        restore: publish ? "" : "恢复后文章将重新公开，确定恢复吗？",
+      }[action];
+      if (confirmation && !confirm(confirmation)) return;
 
-    main.querySelectorAll("[data-toggle-status]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.toggleStatus);
-        const post = state.posts.find((x) => x.id === id);
-        if (!post) return;
-        const nextStatus = post.status === "published" ? "draft" : "published";
-        await api(`/api/admin/posts/${id}`, {
-          method: "PUT",
-          body: { status: nextStatus },
-        });
-        await loadAllAdminData();
+      button.disabled = true;
+      try {
+        if (action === "edit") {
+          const result = await api(route);
+          state.editingPost = { ...result.post, previewUrl: result.links.previewUrl };
+          state.editorMode = "markdown";
+          state.tab = "editor";
+        } else {
+          if (action === "status") {
+            await api(`${route}/${publish ? "publish" : "unpublish"}`, {
+              method: "POST", body: { expectedUpdatedAt: post.updatedAt },
+            });
+            toast(publish ? "文章已发布" : "已转为草稿");
+          } else if (action === "trash") {
+            await api(route, { method: "DELETE" });
+            toast("文章已移入回收站");
+          } else {
+            await api(`${route}/restore`, { method: "POST" });
+            state.trashedPosts = state.trashedPosts.filter((item) => item.id !== post.id);
+            toast("文章已恢复");
+          }
+          await loadAllAdminData();
+        }
         renderApp();
-        toast(nextStatus === "published" ? "文章已发布" : "已转为草稿");
-      });
-    });
-
-    main.querySelectorAll("[data-del-id]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = Number(btn.dataset.delId);
-        if (!confirm("确定永久删除这篇文章吗？此操作不可恢复。")) return;
-        await api(`/api/admin/posts/${id}`, { method: "DELETE" });
-        await loadAllAdminData();
-        renderApp();
-        toast("文章已删除");
-      });
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        button.disabled = false;
+      }
     });
   }
 
@@ -364,13 +450,18 @@
     const p = state.editingPost;
     const isNew = !p.id;
     const notes = Array.isArray(p.notes) ? p.notes : [];
+    const isPublished = p.status === "published";
+    const postDate = p.firstPublishedAt ? p.publishedAt : p.draftPublishDate;
+    const initialDate = postDate ? new Date(postDate).toISOString().slice(0, 10) : "";
 
     main.innerHTML = `
       <div class="page-header">
         <h1>${isNew ? "新建文章" : "编辑文章"}</h1>
         <div style="display:flex;gap:10px;">
           <button class="btn" id="back-posts-btn" type="button">← 返回列表</button>
-          <button class="btn btn-primary" id="save-post-btn" type="button">保存文章</button>
+          ${p.previewUrl ? `<a class="btn" id="preview-post-btn" href="${esc(p.previewUrl)}" target="_blank" rel="noopener noreferrer">预览已保存版本 ↗</a>` : ""}
+          <button class="btn${isPublished ? " btn-primary" : ""}" id="save-post-btn" type="button">${isPublished ? "保存修改" : "保存草稿"}</button>
+          ${isPublished ? "" : '<button class="btn btn-primary" id="publish-post-btn" type="button">发布</button>'}
         </div>
       </div>
 
@@ -382,7 +473,8 @@
           </div>
           <div class="field">
             <label>URL Slug（留空自动生成）</label>
-            <input class="input" id="post-slug" value="${esc(p.slug)}" placeholder="kyoto-notes">
+            <input class="input" id="post-slug" value="${esc(p.slug)}" placeholder="kyoto-notes"${p.firstPublishedAt ? " readonly" : ""}>
+            ${p.firstPublishedAt ? '<button class="btn btn-sm" id="rename-post-btn" type="button">修改已发布地址</button>' : ""}
           </div>
         </div>
 
@@ -401,14 +493,11 @@
           </div>
           <div class="field">
             <label>状态</label>
-            <select class="select" id="post-status">
-              <option value="published"${p.status === "published" ? " selected" : ""}>已发布</option>
-              <option value="draft"${p.status === "draft" ? " selected" : ""}>草稿</option>
-            </select>
+            <p>${isPublished ? "已发布" : "草稿"}</p>
           </div>
           <div class="field">
             <label>发布日期</label>
-            <input class="input" id="post-date" type="date" value="${esc(p.publishedAt)}">
+            <input class="input" id="post-date" type="date" value="${esc(initialDate)}">
           </div>
         </div>
 
@@ -439,7 +528,7 @@
         <div class="editor-mode-bar">
           <div class="mode-tabs">
             <button class="mode-tab${state.editorMode === "markdown" ? " is-active" : ""}" data-mode="markdown" type="button">Markdown 双栏</button>
-            <button class="mode-tab${state.editorMode === "wysiwyg" ? " is-active" : ""}" data-mode="wysiwyg" type="button">富文本编辑器</button>
+            <button class="mode-tab${state.editorMode === "wysiwyg" ? " is-active" : ""}" data-mode="wysiwyg" type="button"${turndown ? "" : " disabled"}>富文本编辑器</button>
           </div>
           <div class="editor-tools">
             <button class="tool-btn" data-fmt="h2" type="button">H2 标题</button>
@@ -453,7 +542,7 @@
         </div>
 
         <div id="md-editor-box" class="md-split"${state.editorMode === "markdown" ? "" : " hidden"}>
-          <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文...">${esc(p.contentMd)}</textarea>
+          <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文..."></textarea>
           <div class="md-mirror" id="md-mirror" aria-hidden="true"></div>
           <div class="md-preview" id="md-preview"></div>
         </div>
@@ -512,6 +601,20 @@
     `;
 
     const mdTextarea = document.getElementById("md-textarea");
+    let markdownSource = String(p.contentMd || "");
+    let normalizedMarkdown = "";
+
+    function writeMarkdown(value) {
+      markdownSource = value;
+      mdTextarea.value = value;
+      normalizedMarkdown = mdTextarea.value;
+    }
+
+    function readMarkdown() {
+      return mdTextarea.value === normalizedMarkdown ? markdownSource : mdTextarea.value;
+    }
+
+    writeMarkdown(markdownSource);
     const mdMirror = document.getElementById("md-mirror");
     const mdPreview = document.getElementById("md-preview");
     const wysiwygArea = document.getElementById("wysiwyg-area");
@@ -656,14 +759,30 @@
       invalidateSyncCache();
     }
 
-    if (state.editorMode === "markdown") {
-      syncPreview();
-    } else {
-      wysiwygArea.innerHTML = mdToSafeHtml(p.contentMd);
+    let richSource = "";
+    let richInitialHtml = "";
+    const richNote = document.createElement("p");
+    richNote.hidden = true;
+    richNote.textContent = "正文包含富文本无法保真的 Markdown 结构。请切回 Markdown 模式编辑。";
+    wysiwygArea.before(richNote);
+
+    function openRichText(source) {
+      richSource = source;
+      const readOnly = !window.EditorMarkdown.canEditRichText(source, window.marked);
+      wysiwygArea.contentEditable = String(!readOnly);
+      richNote.hidden = !readOnly;
+      wysiwygArea.innerHTML = mdToSafeHtml(source);
+      richInitialHtml = wysiwygArea.innerHTML;
     }
 
+    function readRichText() {
+      return window.EditorMarkdown.restoreMarkdown(richSource, richInitialHtml, wysiwygArea.innerHTML, turndown);
+    }
+
+    if (state.editorMode === "markdown") syncPreview();
+    else openRichText(p.contentMd || "");
+
     mdTextarea.addEventListener("input", () => {
-      p.contentMd = mdTextarea.value;
       syncPreview();
       requestAnimationFrame(() => followCaretInPreview());
     });
@@ -725,10 +844,6 @@
       });
     }
 
-    wysiwygArea.addEventListener("input", () => {
-      p.contentMd = htmlToMd(wysiwygArea.innerHTML);
-    });
-
     // Mode toggle (Markdown <-> Rich Text WYSIWYG)
     main.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -736,11 +851,9 @@
         if (nextMode === state.editorMode) return;
 
         if (state.editorMode === "markdown") {
-          p.contentMd = mdTextarea.value;
-          wysiwygArea.innerHTML = mdToSafeHtml(p.contentMd);
+          openRichText(readMarkdown());
         } else {
-          p.contentMd = htmlToMd(wysiwygArea.innerHTML);
-          mdTextarea.value = p.contentMd;
+          writeMarkdown(readRichText());
           syncPreview();
         }
 
@@ -766,9 +879,9 @@
       const replacement = `${before}${sel}${after}`;
       mdTextarea.setRangeText(replacement, start, end, "end");
       mdTextarea.focus();
-      p.contentMd = mdTextarea.value;
       syncPreview();
       requestAnimationFrame(() => followCaretInPreview());
+      rememberEdits();
     }
 
     function slugifyInput(str) {
@@ -794,6 +907,10 @@
     main.querySelectorAll("[data-fmt]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const fmt = btn.dataset.fmt;
+        if (state.editorMode === "wysiwyg" && wysiwygArea.contentEditable === "false") {
+          toast("这篇文章请使用 Markdown 模式编辑");
+          return;
+        }
         if (fmt === "image") {
           openMediaPicker((url, alt) => {
             if (state.editorMode === "markdown") {
@@ -805,7 +922,7 @@
                 false,
                 `<p><img src="${esc(url)}" alt="${esc(alt || "图片")}"></p>`
               );
-              p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+              rememberEdits();
             }
           }, getEditorUploadContext());
           return;
@@ -824,7 +941,7 @@
           else if (fmt === "italic") document.execCommand("italic");
           else if (fmt === "quote") document.execCommand("formatBlock", false, "blockquote");
           else if (fmt === "code") document.execCommand("formatBlock", false, "pre");
-          p.contentMd = htmlToMd(wysiwygArea.innerHTML);
+          rememberEdits();
         }
       });
     });
@@ -833,7 +950,10 @@
     const notesBox = document.getElementById("notes-rows");
     function bindNoteRemoves() {
       notesBox.querySelectorAll(".remove-note-btn").forEach((btn) => {
-        btn.onclick = () => btn.closest(".kv-row").remove();
+        btn.onclick = () => {
+          btn.closest(".kv-row").remove();
+          rememberEdits();
+        };
       });
     }
     bindNoteRemoves();
@@ -848,6 +968,7 @@
       `;
       notesBox.appendChild(row);
       bindNoteRemoves();
+      rememberEdits();
     });
 
     document.getElementById("pick-cover-btn").addEventListener("click", () => {
@@ -856,63 +977,224 @@
         if (!document.getElementById("post-cover-alt").value && alt) {
           document.getElementById("post-cover-alt").value = alt;
         }
+        rememberEdits();
       }, getEditorUploadContext());
     });
 
-    document.getElementById("back-posts-btn").addEventListener("click", () => {
+    const fields = {
+      title: "post-title", slug: "post-slug", categoryId: "post-cat", publishedAt: "post-date",
+      deck: "post-deck", tags: "post-tags", excerpt: "post-excerpt", image: "post-cover",
+      imageAlt: "post-cover-alt", heroCaption: "post-hero-caption", place: "post-place", coords: "post-coords",
+    };
+    const inputs = Object.fromEntries(Object.entries(fields).map(([key, id]) => [key, document.getElementById(id)]));
+    const featureCheckbox = document.getElementById("post-featured");
+    const readForm = () => ({
+      ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value])),
+      isFeatured: featureCheckbox.checked,
+      notes: Array.from(notesBox.querySelectorAll(".kv-row"), (row) => ({
+        label: row.querySelector(".note-label").value,
+        value: row.querySelector(".note-val").value,
+      })),
+      contentMd: state.editorMode === "markdown" ? readMarkdown() : readRichText(),
+    });
+    const recoveryKey = `fieldnotes.editor.v1:${state.user?.id || state.user?.username}:${p.id || "new"}`;
+    let baseline = JSON.stringify(readForm());
+    let expectedUpdatedAt = p.updatedAt;
+    let recoveredFromStaleVersion = false;
+    const editor = {
+      saving: false,
+      isDirty: () => JSON.stringify(readForm()) !== baseline,
+    };
+    state.editorSession = editor;
+
+    function clearRecovery() {
+      try { localStorage.removeItem(recoveryKey); } catch { /* Browser storage may be disabled. */ }
+    }
+
+    let recoveryTimer;
+    function rememberEdits() {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = setTimeout(flushRecovery, 250);
+    }
+
+    function flushRecovery() {
+      clearTimeout(recoveryTimer);
+      if (!editor.isDirty()) {
+        clearRecovery();
+        return true;
+      }
+      try {
+        localStorage.setItem(recoveryKey, JSON.stringify({ form: readForm(), expectedUpdatedAt }));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    editor.flushRecovery = flushRecovery;
+    editor.stopRecoveryTimer = () => clearTimeout(recoveryTimer);
+    try {
+      const recovered = JSON.parse(localStorage.getItem(recoveryKey) || "null");
+      if (recovered?.form) {
+        const isStale = p.id && recovered.expectedUpdatedAt !== p.updatedAt;
+        const prompt = isStale
+          ? "本地恢复稿基于较旧版本。恢复后可复制内容，再重新打开最新版本手动合并。要查看恢复稿吗？"
+          : "发现此文章未提交的编辑内容。要恢复吗？";
+        if (confirm(prompt)) {
+          const { form } = recovered;
+          expectedUpdatedAt = recovered.expectedUpdatedAt;
+          recoveredFromStaleVersion = Boolean(isStale);
+          for (const [key, input] of Object.entries(inputs)) {
+            if (typeof form[key] === "string" && !(key === "slug" && p.firstPublishedAt)) {
+              input.value = form[key];
+            }
+          }
+          featureCheckbox.checked = Boolean(form.isFeatured);
+          notesBox.replaceChildren();
+          for (const note of form.notes || []) {
+            document.getElementById("add-note-btn").click();
+            const row = notesBox.lastElementChild;
+            row.querySelector(".note-label").value = note.label;
+            row.querySelector(".note-val").value = note.value;
+          }
+          writeMarkdown(form.contentMd || "");
+          syncPreview();
+          if (isStale) {
+            const copy = document.createElement("button");
+            copy.className = "btn";
+            copy.textContent = "复制恢复稿正文";
+            copy.onclick = async () => {
+              try {
+                await navigator.clipboard.writeText(readForm().contentMd);
+                toast("已复制 Markdown 正文");
+              } catch {
+                mdTextarea.focus();
+                mdTextarea.select();
+                toast("请手动复制选中的正文");
+              }
+            };
+            main.querySelector(".page-header > div").appendChild(copy);
+          }
+        } else {
+          clearRecovery();
+        }
+      }
+    } catch {
+      // A damaged recovery entry does not prevent normal editing.
+    }
+
+    main.addEventListener("input", rememberEdits);
+    main.addEventListener("change", rememberEdits);
+
+    function returnToPosts() {
+      editor.stopRecoveryTimer();
+      state.editorSession = null;
       state.tab = "posts";
       state.editingPost = null;
       renderApp();
+    }
+
+    document.getElementById("back-posts-btn").addEventListener("click", () => {
+      if (canLeaveEditor()) returnToPosts();
+    });
+    document.getElementById("preview-post-btn")?.addEventListener("click", (event) => {
+      if (editor.isDirty()) {
+        event.preventDefault();
+        toast("请先保存修改，再预览已保存版本");
+      }
     });
 
-    document.getElementById("save-post-btn").addEventListener("click", async () => {
-      const finalMd =
-        state.editorMode === "markdown"
-          ? mdTextarea.value
-          : htmlToMd(wysiwygArea.innerHTML);
-
-      const collectedNotes = Array.from(notesBox.querySelectorAll(".kv-row"))
-        .map((row) => ({
-          label: row.querySelector(".note-label").value.trim(),
-          value: row.querySelector(".note-val").value.trim(),
-        }))
-        .filter((n) => n.label && n.value);
-
-      const payload = {
-        title: document.getElementById("post-title").value.trim(),
-        slug: document.getElementById("post-slug").value.trim(),
-        categoryId: document.getElementById("post-cat").value || null,
-        status: document.getElementById("post-status").value,
-        publishedAt: document.getElementById("post-date").value || undefined,
-        deck: document.getElementById("post-deck").value.trim(),
-        tags: document.getElementById("post-tags").value,
-        excerpt: document.getElementById("post-excerpt").value.trim(),
-        isFeatured: document.getElementById("post-featured").checked,
-        image: document.getElementById("post-cover").value.trim(),
-        imageAlt: document.getElementById("post-cover-alt").value.trim(),
-        heroCaption: document.getElementById("post-hero-caption").value.trim(),
-        place: document.getElementById("post-place").value.trim(),
-        coords: document.getElementById("post-coords").value.trim(),
-        notes: collectedNotes,
-        contentMd: finalMd,
-      };
-
+    async function runEditorAction(action) {
+      if (editor.saving) return;
+      if (recoveredFromStaleVersion) return toast("请先复制恢复稿，在最新版本中手动合并");
+      editor.saving = true;
+      main.inert = true;
       try {
-        if (p.id) {
-          await api(`/api/admin/posts/${p.id}`, { method: "PUT", body: payload });
-          toast("文章已更新");
-        } else {
-          const res = await api("/api/admin/posts", { method: "POST", body: payload });
-          p.id = res.post.id;
-          toast("文章已创建");
-        }
-        await loadAllAdminData();
-        state.tab = "posts";
-        state.editingPost = null;
-        renderApp();
-      } catch (err) {
-        toast(err.message);
+        await action();
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        editor.saving = false;
+        main.inert = false;
       }
+    }
+
+    async function openSavedPost(result) {
+      const { post, links } = result;
+      const index = state.posts.findIndex((item) => item.id === post.id);
+      if (index === -1) state.posts.unshift(post);
+      else state.posts[index] = post;
+      try {
+        const fresh = await api("/api/admin/posts");
+        state.posts = fresh.posts;
+      } catch {
+        // The successful update is already reflected in the local list.
+      }
+      editor.stopRecoveryTimer();
+      state.editingPost = { ...post, previewUrl: links.previewUrl };
+      state.editorMode = "markdown";
+      renderApp();
+    }
+
+    document.getElementById("rename-post-btn")?.addEventListener("click", () => {
+      if (editor.isDirty()) return toast("请先保存修改，再更新文章地址");
+      const requested = window.prompt("输入新地址。旧地址将跳转到新地址。", p.slug);
+      if (!requested?.trim() || requested.trim() === p.slug) return;
+      runEditorAction(async () => {
+        const result = await api(`/api/admin/posts/${p.id}`, {
+          method: "PATCH",
+          body: { slug: requested.trim(), renameSlug: true, expectedUpdatedAt },
+        });
+        await openSavedPost(result);
+        toast("文章地址已更新");
+      });
+    });
+
+    async function savePost() {
+      const form = readForm();
+      const { publishedAt, ...payload } = form;
+      payload.categoryId = form.categoryId || null;
+      payload.notes = form.notes.map(({ label, value }) => ({ label: label.trim(), value: value.trim() }))
+        .filter(({ label, value }) => label && value);
+      if (publishedAt !== initialDate) payload.publishedAt = publishedAt || null;
+      if (expectedUpdatedAt !== undefined) payload.expectedUpdatedAt = expectedUpdatedAt;
+      if (!p.id) payload.status = "draft";
+
+      if (!p.id || editor.isDirty()) flushRecovery();
+      const result = await api(p.id ? `/api/admin/posts/${p.id}` : "/api/admin/posts", {
+        method: p.id ? "PATCH" : "POST",
+        body: payload,
+      });
+      clearTimeout(recoveryTimer);
+      clearRecovery();
+      baseline = JSON.stringify(form);
+      expectedUpdatedAt = result.post.updatedAt;
+      return result;
+    }
+
+    document.getElementById("save-post-btn").addEventListener("click", () => runEditorAction(async () => {
+      await openSavedPost(await savePost());
+      toast(isPublished ? "修改已保存" : "草稿已保存");
+    }));
+
+    document.getElementById("publish-post-btn")?.addEventListener("click", () => {
+      if (!confirm("确定公开发布这篇文章吗？")) return;
+      runEditorAction(async () => {
+        const saved = !p.id || editor.isDirty() ? await savePost() : null;
+        const id = saved?.post.id || p.id;
+        let result;
+        try {
+          result = await api(`/api/admin/posts/${id}/publish`, {
+            method: "POST",
+            body: { expectedUpdatedAt },
+          });
+        } catch (error) {
+          if (saved) await openSavedPost(saved);
+          throw error;
+        }
+        await openSavedPost(result);
+        toast("文章已发布");
+      });
     });
   }
 
@@ -1527,10 +1809,25 @@
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.delMedia);
         if (!confirm("确定删除此图片文件吗？")) return;
-        await api(`/api/admin/media/${id}`, { method: "DELETE" });
-        await loadAllAdminData();
-        renderApp();
-        toast("图片已删除");
+        btn.disabled = true;
+        try {
+          await api(`/api/admin/media/${id}`, { method: "DELETE" });
+          await loadAllAdminData();
+          renderApp();
+          toast("图片已删除");
+        } catch (error) {
+          const references = error.details?.references || [];
+          if (references.length) {
+            const usedBy = references.map(({ title, field, trashed }) => title
+              ? `「${title}」${trashed ? "（回收站）" : ""} · ${field === "image" ? "封面" : "正文"}`
+              : `站点设置 · ${field}`);
+            alert([error.message, ...usedBy].join("\n"));
+          } else {
+            toast(error.message);
+          }
+        } finally {
+          btn.disabled = false;
+        }
       });
     });
   }
