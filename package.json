@@ -1,6 +1,6 @@
 {
   "name": "field-notes-blog",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Personal blog system with multi-template switching, Markdown/WYSIWYG editor, homepage customization, and Docker Compose deployment.",
   "main": "src/server.js",
   "bin": {
