@@ -1757,19 +1757,10 @@
         </div>
 
         <form id="create-token-form" class="token-form">
-          <div class="grid-3">
+          <div class="grid-2">
             <div class="field" style="margin:0;">
               <label>Token 名称 *</label>
               <input class="input" id="tok-name" required placeholder="例如：MacBook Antigravity">
-            </div>
-            <div class="field" style="margin:0;">
-              <label>权限预设</label>
-              <select class="select" id="tok-preset">
-                <option value="read">只读（read）</option>
-                <option value="editor" selected>写作与作者配置（editor）</option>
-                <option value="admin">全量控制（admin：含主页/模板/删除）</option>
-                <option value="custom">自定义细粒度权限</option>
-              </select>
             </div>
             <div class="field" style="margin:0;">
               <label>有效期</label>
@@ -1781,6 +1772,16 @@
               </select>
             </div>
           </div>
+
+          <fieldset class="token-preset-field">
+            <legend>权限预设</legend>
+            <div class="token-preset-options" id="tok-preset">
+              <button class="btn" type="button" value="read" aria-pressed="false">只读</button>
+              <button class="btn" type="button" value="editor" aria-pressed="true">写作与作者配置</button>
+              <button class="btn" type="button" value="admin" aria-pressed="false" title="包含主页、模板和删除权限">全量控制</button>
+              <span class="token-preset-status" id="tok-preset-status" role="status"></span>
+            </div>
+          </fieldset>
 
           <div class="field" style="margin-top:14px;">
             <label>授权范围（Scopes）</label>
@@ -1875,23 +1876,32 @@
       </div>
     `;
 
-    const presetSel = document.getElementById("tok-preset");
+    const presetButtons = Array.from(main.querySelectorAll("#tok-preset button"));
+    const presetStatus = document.getElementById("tok-preset-status");
     const scopeInputs = Array.from(main.querySelectorAll("#scope-grid input[type='checkbox']"));
 
-    presetSel.addEventListener("change", () => {
-      const val = presetSel.value;
-      if (val !== "custom" && Array.isArray(presets[val])) {
-        const set = new Set(presets[val]);
+    function updatePresetSelection(preset) {
+      presetButtons.forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.value === preset));
+      });
+      const status = preset === "custom" ? "自定义" : "";
+      if (presetStatus.textContent !== status) presetStatus.textContent = status;
+    }
+
+    presetButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const scopes = presets[button.value];
+        if (!Array.isArray(scopes)) return;
+        const selected = new Set(scopes);
         scopeInputs.forEach((cb) => {
-          cb.checked = set.has(cb.value);
+          cb.checked = selected.has(cb.value);
         });
-      }
+        updatePresetSelection(button.value);
+      });
     });
 
     scopeInputs.forEach((cb) => {
-      cb.addEventListener("change", () => {
-        presetSel.value = "custom";
-      });
+      cb.addEventListener("change", () => updatePresetSelection("custom"));
     });
 
     document.getElementById("create-token-form").addEventListener("submit", async (e) => {

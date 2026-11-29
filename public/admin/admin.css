@@ -583,6 +583,54 @@ th {
   margin-bottom: 8px;
 }
 
+.token-preset-field {
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.token-preset-field legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--a-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.token-preset-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.token-preset-options .btn { min-height: 44px; }
+
+.token-preset-options .btn[aria-pressed="true"] {
+  background: var(--a-accent);
+  border-color: var(--a-accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.token-preset-options .btn[aria-pressed="true"]:hover {
+  background: var(--a-accent-hover);
+  border-color: var(--a-accent-hover);
+}
+
+.token-preset-options .btn:focus-visible {
+  outline: 2px solid var(--a-accent);
+  outline-offset: 2px;
+}
+
+.token-preset-status {
+  color: var(--a-muted);
+  font-size: 12.5px;
+}
+
+.token-preset-status:empty { position: absolute; }
+
 .scope-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
