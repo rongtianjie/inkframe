@@ -8,6 +8,8 @@
     ? window.EditorMarkdown.createConverter(window.TurndownService)
     : null;
 
+  /* ======================= Utilities & Helpers ======================= */
+
   function esc(val) {
     return String(val ?? "")
       .replace(/&/g, "&amp;")
@@ -22,7 +24,7 @@
     toastEl.textContent = msg;
     toastEl.classList.add("is-visible");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), 2400);
+    toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), 2600);
   }
 
   async function api(url, options = {}) {
@@ -88,6 +90,304 @@
     return out.join("");
   }
 
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  /* ======================= Theme Presets ======================= */
+
+  const THEME_STORAGE_KEY = "fn_admin_theme";
+  const ADMIN_THEMES = [
+    { id: "warm-paper", name: "暖纸赭石", bg: "#f5f4f0", accent: "#9c5a2b", dark: false },
+    { id: "pine-mist", name: "松烟黛绿", bg: "#f3f4f0", accent: "#2d5a4c", dark: false },
+    { id: "celadon-slate", name: "青瓷石板", bg: "#f1f3f5", accent: "#2f5d6e", dark: false },
+    { id: "mono-paper", name: "极简素白", bg: "#f7f7f7", accent: "#27272a", dark: false },
+    { id: "warm-dusk", name: "暖炭夜读", bg: "#171513", accent: "#d4844a", dark: true },
+  ];
+
+  function getSavedAdminTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (ADMIN_THEMES.some((t) => t.id === saved)) return saved;
+    } catch {
+      // Ignore storage access failures.
+    }
+    return "warm-paper";
+  }
+
+  function applyAdminTheme(themeId, announce = false) {
+    const theme = ADMIN_THEMES.find((t) => t.id === themeId) || ADMIN_THEMES[0];
+    document.documentElement.dataset.theme = theme.id;
+    document.documentElement.style.colorScheme = theme.dark ? "dark" : "light";
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme.id);
+    } catch {
+      // Ignore storage access failures.
+    }
+    document.querySelectorAll("[data-admin-theme]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.adminTheme === theme.id));
+    });
+    if (announce) toast(`已切换界面色调：${theme.name}`);
+  }
+
+  function renderThemePickerHtml() {
+    const current = getSavedAdminTheme();
+    return `
+      <div class="theme-picker" role="group" aria-label="后台界面色调预设">
+        <span class="theme-picker-label">色调</span>
+        <div class="theme-swatches">
+          ${ADMIN_THEMES.map((t) => `
+            <button
+              class="theme-swatch-btn"
+              type="button"
+              data-admin-theme="${t.id}"
+              aria-label="${esc(t.name)}"
+              title="${esc(t.name)}"
+              aria-pressed="${t.id === current ? "true" : "false"}"
+              style="--swatch-bg:${t.bg};--swatch-accent:${t.accent};"
+            ></button>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindThemePickers(container) {
+    container.querySelectorAll("[data-admin-theme]").forEach((btn) => {
+      btn.addEventListener("click", () => applyAdminTheme(btn.dataset.adminTheme, true));
+    });
+  }
+
+  /* ======================= Inline SVG Icons ======================= */
+
+  const ICON_PATHS = {
+    posts: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+    categories: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+    media: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    homepage: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+    templates: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+    account: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    backups: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/>',
+    updates: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+    menu: '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/>',
+    close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+    external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+    panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>',
+  };
+
+  function iconSvg(name, cls = "") {
+    const body = ICON_PATHS[name] || "";
+    return `<svg class="icon${cls ? ` ${cls}` : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  }
+
+  /* ======================= Native <dialog> Modals ======================= */
+
+  function enableLightDismissFallback(dialog) {
+    if ("closedBy" in HTMLDialogElement.prototype) return;
+    const isOutside = (event) => {
+      const r = dialog.getBoundingClientRect();
+      return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e);
+    });
+    dialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e)) dialog.close("");
+    });
+  }
+
+  function openModal({ title, size = "md", closedby = "any", bodyHtml, footerHtml = "", showCloseBtn = true, onMount }) {
+    const modalRoot = document.getElementById("modal-root");
+    const dialog = document.createElement("dialog");
+    dialog.className = `modal-dialog modal-${size}`;
+    dialog.setAttribute("closedby", closedby);
+    dialog.setAttribute("aria-labelledby", "active-modal-title");
+    dialog.innerHTML = `
+      <div class="modal-header">
+        <h1 class="modal-title" id="active-modal-title">${esc(title)}</h1>
+        ${showCloseBtn ? `<button class="btn btn-ghost btn-sm btn-icon" type="button" data-modal-close aria-label="关闭">${iconSvg("close")}</button>` : ""}
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+      ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ""}
+    `;
+
+    modalRoot.replaceChildren(dialog);
+    if (closedby === "any") enableLightDismissFallback(dialog);
+
+    const close = (returnValue = "") => {
+      if (dialog.open) dialog.close(returnValue);
+    };
+
+    dialog.querySelectorAll("[data-modal-close]").forEach((btn) => {
+      btn.addEventListener("click", () => close(""));
+    });
+
+    dialog.addEventListener("close", () => {
+      dialog.returnValue = "";
+      dialog.remove();
+    });
+
+    dialog.showModal();
+    if (onMount) onMount({ dialog, close });
+    return { dialog, close };
+  }
+
+  function confirmDialog({
+    title,
+    message,
+    detail = "",
+    confirmText = "确认",
+    cancelText = "取消",
+    danger = false,
+  }) {
+    return new Promise((resolve) => {
+      const modalRoot = document.getElementById("modal-root");
+      const dialog = document.createElement("dialog");
+      dialog.className = "modal-dialog modal-sm";
+      dialog.setAttribute("closedby", "closerequest");
+      dialog.setAttribute("aria-labelledby", "confirm-modal-title");
+      dialog.innerHTML = `
+        <form method="dialog">
+          <div class="modal-header">
+            <h1 class="modal-title" id="confirm-modal-title"${danger ? ' style="color:var(--a-danger);"' : ""}>${esc(title)}</h1>
+            <button class="btn btn-ghost btn-sm btn-icon" type="submit" value="" aria-label="关闭">${iconSvg("close")}</button>
+          </div>
+          <div class="modal-body">
+            <p style="margin:0;font-size:14px;line-height:1.65;">${esc(message)}</p>
+            ${detail ? `<p style="margin:10px 0 0;font-size:13px;color:var(--a-muted);line-height:1.6;">${esc(detail)}</p>` : ""}
+          </div>
+          <div class="modal-footer">
+            <button class="btn" type="submit" value="cancel"${danger ? " autofocus" : ""}>${esc(cancelText)}</button>
+            <button class="btn ${danger ? "btn-danger" : "btn-primary"}" type="submit" value="confirm"${danger ? "" : " autofocus"}>${esc(confirmText)}</button>
+          </div>
+        </form>
+      `;
+
+      modalRoot.replaceChildren(dialog);
+      dialog.addEventListener("close", () => {
+        const confirmed = dialog.returnValue === "confirm";
+        dialog.returnValue = "";
+        dialog.remove();
+        resolve(confirmed);
+      });
+      dialog.showModal();
+    });
+  }
+
+  function alertDialog({ title, message, lines = [] }) {
+    return new Promise((resolve) => {
+      const bodyHtml = `
+        <p style="margin:0;font-size:14px;line-height:1.65;">${esc(message)}</p>
+        ${lines.length ? `<ul style="margin:12px 0 0;padding-left:18px;font-size:13px;color:var(--a-muted);line-height:1.7;">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}
+      `;
+      const { dialog, close } = openModal({
+        title,
+        size: "sm",
+        closedby: "any",
+        bodyHtml,
+        footerHtml: `<button class="btn btn-primary" type="button" id="alert-ok-btn" autofocus>知道了</button>`,
+      });
+      dialog.querySelector("#alert-ok-btn").addEventListener("click", () => close("ok"));
+      dialog.addEventListener("close", () => resolve());
+    });
+  }
+
+  function promptDialog({ title, message, defaultValue = "", placeholder = "", confirmText = "确认" }) {
+    return new Promise((resolve) => {
+      const modalRoot = document.getElementById("modal-root");
+      const dialog = document.createElement("dialog");
+      dialog.className = "modal-dialog modal-sm";
+      dialog.setAttribute("closedby", "closerequest");
+      dialog.setAttribute("aria-labelledby", "prompt-modal-title");
+      dialog.innerHTML = `
+        <form method="dialog" id="prompt-dialog-form">
+          <div class="modal-header">
+            <h1 class="modal-title" id="prompt-modal-title">${esc(title)}</h1>
+            <button class="btn btn-ghost btn-sm btn-icon" type="submit" value="" aria-label="关闭">${iconSvg("close")}</button>
+          </div>
+          <div class="modal-body">
+            ${message ? `<p style="margin:0 0 12px;font-size:13.5px;color:var(--a-muted);">${esc(message)}</p>` : ""}
+            <div class="field" style="margin:0;">
+              <input class="input" id="prompt-dialog-input" value="${esc(defaultValue)}" placeholder="${esc(placeholder)}" autofocus>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn" type="submit" value="cancel">取消</button>
+            <button class="btn btn-primary" type="submit" value="confirm">${esc(confirmText)}</button>
+          </div>
+        </form>
+      `;
+      modalRoot.replaceChildren(dialog);
+      const input = dialog.querySelector("#prompt-dialog-input");
+      dialog.addEventListener("close", () => {
+        const val = dialog.returnValue === "confirm" ? input.value : null;
+        dialog.returnValue = "";
+        dialog.remove();
+        resolve(val);
+      });
+      dialog.showModal();
+      input.select();
+    });
+  }
+
+  /* ======================= Accessible Sub-tabs ======================= */
+
+  function bindSubtabs(container, groupKey) {
+    const tablist = container.querySelector('[role="tablist"]');
+    if (!tablist) return;
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(container.querySelectorAll('[role="tabpanel"]'));
+
+    function activate(tabId, focusTab = false) {
+      state.subTabs[groupKey] = tabId;
+      tabs.forEach((tab) => {
+        const selected = tab.dataset.subtab === tabId;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        if (selected && focusTab) tab.focus();
+      });
+      panels.forEach((panel) => {
+        const active = panel.dataset.subpanel === tabId;
+        panel.hidden = !active;
+      });
+    }
+
+    const initial = tabs.some((t) => t.dataset.subtab === state.subTabs[groupKey])
+      ? state.subTabs[groupKey]
+      : tabs[0]?.dataset.subtab;
+    if (initial) activate(initial, false);
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => activate(tab.dataset.subtab, false));
+      tab.addEventListener("keydown", (e) => {
+        let nextIndex = null;
+        if (e.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIndex = 0;
+        else if (e.key === "End") nextIndex = tabs.length - 1;
+        if (nextIndex !== null) {
+          e.preventDefault();
+          activate(tabs[nextIndex].dataset.subtab, true);
+        }
+      });
+    });
+  }
+
+  /* ======================= App State ======================= */
+
   const state = {
     user: null,
     tab: "posts",
@@ -106,17 +406,30 @@
     settingsData: null,
     editingPost: null,
     editorMode: "markdown",
+    editorInspectorOpen: true,
     editorSession: null,
-    modalHTML: "",
+    subTabs: {
+      homepage: "brand",
+      backups: "overview",
+      account: "tokens",
+    },
   };
 
-  function canLeaveEditor() {
+  async function confirmLeaveEditor() {
     if (!state.editorSession) return true;
     if (state.editorSession.saving) return false;
     if (!state.editorSession.isDirty()) return true;
-    return confirm(state.editorSession.flushRecovery()
-      ? "有未保存的修改。离开后可以在此浏览器恢复，仍要离开吗？"
-      : "浏览器无法保存恢复稿。离开会丢失未保存的修改，仍要离开吗？");
+    const savedRecovery = state.editorSession.flushRecovery();
+    return confirmDialog({
+      title: "离开当前编辑",
+      message: "当前文章有未保存的修改，确定要离开吗？",
+      detail: savedRecovery
+        ? "已在此浏览器暂存恢复稿，下次打开同一文章时可选择恢复。"
+        : "浏览器未能写入本地恢复稿，离开后未保存的修改将会丢失。",
+      confirmText: "仍要离开",
+      cancelText: "继续编辑",
+      danger: true,
+    });
   }
 
   window.addEventListener("beforeunload", (event) => {
@@ -150,7 +463,12 @@
     root.innerHTML = `
       <div class="login-wrap">
         <form class="login-card" id="login-form">
-          <h1>博客管理后台</h1>
+          <div class="login-brand">
+            <div class="login-brand-mark">${iconSvg("posts")}</div>
+            <div>
+              <h1>博客管理后台</h1>
+            </div>
+          </div>
           <p class="login-sub">请使用管理员账号登录以管理文章、主页与模板。</p>
           ${errorMsg ? `<div class="error-msg">${esc(errorMsg)}</div>` : ""}
           <div class="field">
@@ -162,12 +480,15 @@
             <input class="input" id="login-pass" name="password" type="password" required autocomplete="current-password">
           </div>
           <button class="btn btn-primary" type="submit" style="width:100%;margin-top:8px;">登录后台</button>
-          <div style="margin-top:18px;text-align:center;">
+          <div class="login-footer">
             <a href="/" style="font-size:13px;color:var(--a-muted);">← 返回博客首页</a>
+            ${renderThemePickerHtml()}
           </div>
         </form>
       </div>
     `;
+
+    bindThemePickers(root);
 
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -192,44 +513,181 @@
 
   /* ========================= App Shell ========================= */
 
-  function renderApp() {
-    const tabs = [
-      { id: "posts", label: "文章管理" },
-      { id: "homepage", label: "主页信息编辑" },
-      { id: "templates", label: "主题模板" },
-      { id: "categories", label: "分类管理" },
-      { id: "media", label: "媒体图片库" },
-      { id: "account", label: "账号与安全" },
-      { id: "backups", label: "备份与恢复" },
-      { id: "updates", label: "系统更新" },
-    ];
+  const NAV_GROUPS = [
+    {
+      label: "内容",
+      items: [
+        { id: "posts", label: "文章管理", icon: "posts" },
+        { id: "categories", label: "分类管理", icon: "categories" },
+        { id: "media", label: "媒体图片库", icon: "media" },
+      ],
+    },
+    {
+      label: "外观",
+      items: [
+        { id: "homepage", label: "主页信息编辑", icon: "homepage" },
+        { id: "templates", label: "主题模板", icon: "templates" },
+      ],
+    },
+    {
+      label: "系统",
+      items: [
+        { id: "account", label: "账号与安全", icon: "account" },
+        { id: "backups", label: "备份与恢复", icon: "backups" },
+        { id: "updates", label: "系统更新", icon: "updates" },
+      ],
+    },
+  ];
 
+  function getTabBadge(tabId) {
+    if (tabId === "posts" && state.posts.length) return String(state.posts.length);
+    if (tabId === "media" && state.media.length) return String(state.media.length);
+    return "";
+  }
+
+  function getActiveTabTitle() {
+    if (state.tab === "editor") return state.editingPost?.id ? "编辑文章" : "新建文章";
+    for (const group of NAV_GROUPS) {
+      const found = group.items.find((t) => t.id === state.tab);
+      if (found) return found.label;
+    }
+    return "博客控制台";
+  }
+
+  function renderNavMarkup(isDrawer = false) {
+    const groupsHtml = NAV_GROUPS.map((group) => `
+      <div class="nav-group">
+        <div class="nav-group-label">${esc(group.label)}</div>
+        ${group.items.map((t) => {
+          const active = state.tab === t.id || (state.tab === "editor" && t.id === "posts");
+          const badge = getTabBadge(t.id);
+          return `
+            <button class="nav-btn${active ? " is-active" : ""}" data-tab="${t.id}" type="button">
+              ${iconSvg(t.icon)}
+              <span>${esc(t.label)}</span>
+              ${badge ? `<span class="nav-badge">${esc(badge)}</span>` : ""}
+            </button>
+          `;
+        }).join("")}
+      </div>
+    `).join("");
+
+    return `
+      <div class="sidebar-nav">${groupsHtml}</div>
+      <div class="sidebar-foot">
+        ${renderThemePickerHtml()}
+        <div class="sidebar-foot-actions">
+          <a class="btn btn-sm" href="/" target="_blank" rel="noopener noreferrer">${iconSvg("external")} 前台博客</a>
+          <button class="btn btn-sm btn-danger" ${isDrawer ? 'data-logout-trigger' : 'id="logout-btn"'} type="button" title="退出登录">${iconSvg("logout")} 退出</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function setupMobileDrawer(drawer, openBtn, closeBtn) {
+    const scroller = drawer.querySelector(".mobile-drawer-scroller");
+    const sheet = drawer.querySelector(".mobile-drawer-sheet");
+    if (!scroller || !sheet) return null;
+
+    if (!CSS.supports("animation-timeline: scroll()")) {
+      scroller.addEventListener("scroll", () => {
+        const w = sheet.offsetWidth || 1;
+        const ratio = Math.max(0, Math.min(1, 1 - scroller.scrollLeft / w));
+        drawer.style.setProperty("--drawer-backdrop", String(ratio));
+      }, { passive: true });
+    }
+
+    const visibleThreshold = 1 / Math.max(window.innerWidth, 1);
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (!entry) return;
+      if (entry.intersectionRatio < visibleThreshold && drawer.open) {
+        drawer.close();
+        openBtn.setAttribute("aria-expanded", "false");
+      } else if (entry.intersectionRatio === 1) {
+        openBtn.setAttribute("aria-expanded", "true");
+      }
+    }, { root: drawer, threshold: [visibleThreshold, 1] });
+    observer.observe(sheet);
+
+    async function openDrawer() {
+      drawer.showModal();
+      if (!CSS.supports("scroll-initial-target", "nearest")) {
+        scroller.scrollTo({ left: scroller.offsetWidth, behavior: "instant" });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      scroller.scrollTo({ left: 0, behavior: "auto" });
+    }
+
+    function closeDrawer() {
+      scroller.scrollTo({ left: scroller.offsetWidth, behavior: "auto" });
+    }
+
+    openBtn.addEventListener("click", openDrawer);
+    closeBtn.addEventListener("click", closeDrawer);
+    drawer.addEventListener("click", (e) => {
+      if (!sheet.contains(e.target)) closeDrawer();
+    });
+    drawer.addEventListener("cancel", (e) => {
+      if (e.cancelable) {
+        e.preventDefault();
+        closeDrawer();
+      }
+    });
+
+    return { closeDrawer };
+  }
+
+  function renderApp() {
+    const isWide = state.tab === "editor";
     root.innerHTML = `
+      <header class="mobile-topbar">
+        <div class="mobile-topbar-left">
+          <button class="btn btn-icon btn-sm" id="drawer-open-btn" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="mobile-drawer">${iconSvg("menu")}</button>
+          <span class="mobile-topbar-title">${esc(getActiveTabTitle())}</span>
+        </div>
+        <a class="btn btn-sm" href="/" target="_blank" rel="noopener noreferrer">${iconSvg("external")} 前台</a>
+      </header>
       <div class="app-shell">
         <aside class="sidebar">
           <div class="sidebar-brand">
-            <strong>博客控制台</strong>
-            <span>当前管理员：${esc(state.user?.username || "admin")}</span>
+            <strong><span class="sidebar-brand-dot"></span>博客控制台</strong>
+            <span>管理员：${esc(state.user?.username || "admin")}</span>
           </div>
-          ${tabs
-            .map(
-              (t) =>
-                `<button class="nav-btn${state.tab === t.id || (state.tab === "editor" && t.id === "posts") ? " is-active" : ""}" data-tab="${t.id}" type="button">${esc(t.label)}</button>`
-            )
-            .join("")}
-          <div class="sidebar-foot">
-            <a class="btn" href="/" target="_blank">访问前台博客 ↗</a>
-            <button class="btn btn-danger" id="logout-btn" type="button">退出登录</button>
-          </div>
+          ${renderNavMarkup(false)}
         </aside>
-        <main class="main-area" id="admin-main"></main>
+        <main class="main-area${isWide ? " is-wide" : ""}" id="admin-main"></main>
       </div>
+      <dialog class="mobile-drawer" id="mobile-drawer" aria-label="后台导航">
+        <div class="mobile-drawer-scroller">
+          <nav class="mobile-drawer-sheet">
+            <div class="mobile-drawer-head">
+              <div>
+                <strong style="font-size:15px;">博客控制台</strong>
+                <div style="font-size:12px;color:var(--a-muted);">${esc(state.user?.username || "admin")}</div>
+              </div>
+              <button class="btn btn-ghost btn-sm btn-icon" id="drawer-close-btn" type="button" aria-label="关闭菜单" autofocus>${iconSvg("close")}</button>
+            </div>
+            ${renderNavMarkup(true)}
+          </nav>
+        </div>
+      </dialog>
       <div id="modal-root"></div>
     `;
 
+    bindThemePickers(root);
+
+    const drawerEl = document.getElementById("mobile-drawer");
+    const drawerCtrl = setupMobileDrawer(
+      drawerEl,
+      document.getElementById("drawer-open-btn"),
+      document.getElementById("drawer-close-btn")
+    );
+
     root.querySelectorAll("[data-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (!canLeaveEditor()) return;
+      btn.addEventListener("click", async () => {
+        if (drawerEl.open) drawerCtrl?.closeDrawer();
+        if (!(await confirmLeaveEditor())) return;
         state.editorSession?.stopRecoveryTimer();
         state.editorSession = null;
         state.tab = btn.dataset.tab;
@@ -238,8 +696,9 @@
       });
     });
 
-    document.getElementById("logout-btn").addEventListener("click", async () => {
-      if (!canLeaveEditor()) return;
+    async function handleLogout() {
+      if (drawerEl.open) drawerCtrl?.closeDrawer();
+      if (!(await confirmLeaveEditor())) return;
       await api("/api/auth/logout", { method: "POST" });
       state.user = null;
       state.editorSession?.stopRecoveryTimer();
@@ -248,6 +707,11 @@
       state.tab = "posts";
       renderLogin();
       toast("已退出登录");
+    }
+
+    document.getElementById("logout-btn")?.addEventListener("click", handleLogout);
+    root.querySelectorAll("[data-logout-trigger]").forEach((btn) => {
+      btn.addEventListener("click", handleLogout);
     });
 
     const main = document.getElementById("admin-main");
@@ -264,155 +728,56 @@
 
   /* ======================= 1. Posts List ======================= */
 
-  function renderUpdatesTab(main) {
-    const url = "/api/admin/updates";
-    const phases = {
-      queued: "等待处理", preparing: "准备镜像", awaiting_confirmation: "等待迁移风险确认", maintenance: "进入维护", backup: "备份中", switching: "切换镜像",
-      verifying: "验证新版", succeeded: "升级成功", failed: "升级已取消", rolling_back: "正在回滚",
-      rolled_back: "已回滚", recovery_required: "恢复失败，需要管理员处理",
-    };
-    const finalPhases = new Set(["succeeded", "failed", "rolled_back", "recovery_required"]);
-    let requestId;
-    main.innerHTML = `<section class="panel"><h2>系统更新</h2>
-      <p id="updates-status" role="status">正在读取更新状态…</p><div id="updates-controls"></div></section>`;
-    const status = main.querySelector("#updates-status");
-    const controls = main.querySelector("#updates-controls");
-    let tracking = false;
-    let busy = false;
-    let current;
-
-    function show(data) {
-      current = data;
-      if (!data.enabled) {
-        status.textContent = "更新组件未启用。";
-        controls.innerHTML = "";
-        return;
-      }
-      const job = data.job;
-      const active = data.busy || Boolean(job && !finalPhases.has(job.phase) && job.phase !== "awaiting_confirmation");
-      const blocked = active || job?.phase === "recovery_required";
-      const release = data.release;
-      status.textContent = [
-        `当前版本：${data.currentVersion || "未知"}`,
-        release ? `可用版本：${release.version}${data.prefetched ? "（已预拉取）" : ""}${release.deployable ? "" : "（当前平台不可部署）"}` : "暂无可用的新版本",
-        data.checkedAt ? `最近检查：${new Date(data.checkedAt).toLocaleString()}` : "",
-        data.checkError, job ? `升级 ${job.version}：${phases[job.phase] || job.phase}` : "",
-        job?.error, job?.recoveryError,
-      ].filter(Boolean).join(" · ");
-      controls.innerHTML = `
-        <p><label><input type="checkbox" id="scheduled-check" ${data.scheduledCheckEnabled ? "checked" : ""}
-          ${blocked ? "disabled" : ""}> 定期检查更新</label>（每 ${esc(data.intervalMinutes)} 分钟）</p>
-        <button class="btn" type="button" id="manual-check" ${blocked ? "disabled" : ""}>检查更新</button>
-        ${job?.phase === "awaiting_confirmation" && job.digest === release?.digest && job.baseline === release.baseline ? `<button class="btn btn-primary" type="button" id="confirm-update">确认迁移风险并升级</button>` : ""}
-        ${release?.deployable && (job?.phase !== "awaiting_confirmation" || job.digest !== release.digest || job.baseline !== release.baseline) ? `<button class="btn btn-primary" type="button" id="deploy-update" ${blocked ? "disabled" : ""}>升级到 ${esc(release.version)}</button>` : ""}
-      `;
-      controls.querySelector("#scheduled-check").onchange = (event) => act(async () => {
-        await api(url + "/settings", { method: "PUT", body: { scheduledCheckEnabled: event.target.checked } });
-        await refresh();
-      });
-      controls.querySelector("#manual-check").onclick = () => act(async () => show(await api(url + "/check", { method: "POST" })));
-      const deploy = controls.querySelector("#deploy-update");
-      if (deploy) deploy.onclick = () => {
-        if (!confirm(`升级到 ${release.version}？系统将先备份数据库和上传文件，期间网站会短暂不可用。`)) return;
-        act(async () => {
-          requestId ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          await api(url + "/deploy", { method: "POST", body: { version: release.version, digest: release.digest, baseline: release.baseline, requestId } });
-          requestId = null;
-          tracking = true;
-          await refresh();
-        });
-      };
-      const confirmUpgrade = controls.querySelector("#confirm-update");
-      if (confirmUpgrade) confirmUpgrade.onclick = () => {
-        const risk = job.compatibility === "incompatible" ? "此版本的数据库变更与旧版不兼容。" : "此版本的数据库回滚兼容性未知。";
-        if (!confirm(`${risk}失败时将从升级前的备份同时恢复数据库和上传文件。继续升级？`)) return;
-        act(async () => {
-          await api(url + "/deploy", {
-            method: "POST",
-            body: { version: job.version, digest: job.digest, baseline: job.baseline, requestId: job.requestId, acknowledgeRisk: true },
-          });
-          tracking = true;
-          await refresh();
-        });
-      };
-      tracking = active;
-      if (tracking) setTimeout(() => { if (main.isConnected && !busy) refresh(); }, 2500);
-    }
-
-    async function refresh() {
-      try {
-        show(await api(url));
-      } catch (error) {
-        status.textContent = tracking ? "更新期间暂时无法连接，正在重试…" : error.message;
-        if (tracking) setTimeout(() => { if (main.isConnected) refresh(); }, 2500);
-      }
-    }
-
-    async function act(action) {
-      if (busy) return;
-      busy = true;
-      controls.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
-      try {
-        await action();
-      } catch (error) {
-        if (current && !tracking) show(current);
-        toast(error.message);
-      } finally {
-        busy = false;
-      }
-    }
-    refresh();
-  }
-
   function renderPostsTab(main) {
     const inTrash = state.trashView;
     const posts = inTrash ? state.trashedPosts : state.posts;
     const filters = state.postFilters;
+    const pubCount = state.posts.filter((p) => p.status === "published").length;
+    const draftCount = state.posts.filter((p) => p.status === "draft").length;
+
     main.innerHTML = `
       <div class="page-header">
-        <h1>${inTrash ? "文章回收站" : "文章管理"}（${posts.length}）</h1>
+        <div class="page-header-title">
+          <h1>${inTrash ? "文章回收站" : "文章管理"}</h1>
+          <p class="page-subtitle">${inTrash ? `回收站内共 ${posts.length} 篇文章` : `共 ${posts.length} 篇文章 · ${pubCount} 已发布 · ${draftCount} 草稿`}</p>
+        </div>
         <div class="post-list-actions">
-          <button class="btn" id="post-trash-toggle" type="button">${inTrash ? "返回文章管理" : "回收站"}</button>
+          <button class="btn" id="post-trash-toggle" type="button">${inTrash ? "← 返回文章列表" : "回收站"}</button>
           ${inTrash ? "" : '<button class="btn btn-primary" id="new-post-btn" type="button">+ 新建文章</button>'}
         </div>
       </div>
+
       <div class="card">
-        <div class="grid-3">
-          <div class="field">
-            <label for="posts-query">搜索文章</label>
-            <input class="input" id="posts-query" type="search" value="${esc(filters.query)}" placeholder="标题、地址或关键词">
+        <div class="posts-toolbar">
+          <div class="segmented-pills" role="group" aria-label="按发布状态筛选">
+            <button class="seg-pill${filters.status === "" ? " is-active" : ""}" data-status-pill="" type="button">全部 (${posts.length})</button>
+            <button class="seg-pill${filters.status === "published" ? " is-active" : ""}" data-status-pill="published" type="button">已发布 (${posts.filter((p) => p.status === "published").length})</button>
+            <button class="seg-pill${filters.status === "draft" ? " is-active" : ""}" data-status-pill="draft" type="button">草稿 (${posts.filter((p) => p.status === "draft").length})</button>
           </div>
-          <div class="field">
-            <label for="posts-status">发布状态</label>
-            <select class="select" id="posts-status">
-              <option value="">全部状态</option>
-              <option value="draft"${filters.status === "draft" ? " selected" : ""}>草稿</option>
-              <option value="published"${filters.status === "published" ? " selected" : ""}>已发布</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="posts-category">文章分类</label>
-            <select class="select" id="posts-category">
+          <div class="posts-toolbar-controls">
+            <input class="input" id="posts-query" type="search" value="${esc(filters.query)}" placeholder="搜索标题、地址或标签…" aria-label="搜索文章">
+            <select class="select" id="posts-category" aria-label="筛选分类">
               <option value="">全部分类</option>
               <option value="uncategorized"${filters.category === "uncategorized" ? " selected" : ""}>未分类</option>
               ${state.categories.map((category) => `<option value="${category.id}"${filters.category === String(category.id) ? " selected" : ""}>${esc(category.name)}</option>`).join("")}
             </select>
           </div>
         </div>
-      </div>
-      <div class="card table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>标题</th>
-              <th>分类</th>
-              <th>${inTrash ? "移入前状态" : "状态"}</th>
-              <th>${inTrash ? "移入时间" : "发布日期"}</th>
-              <th style="width:240px;">操作</th>
-            </tr>
-          </thead>
-          <tbody id="post-rows"></tbody>
-        </table>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>标题</th>
+                <th>分类</th>
+                <th>${inTrash ? "移入前状态" : "状态"}</th>
+                <th>${inTrash ? "移入时间" : "发布日期"}</th>
+                <th style="width:240px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="post-rows"></tbody>
+          </table>
+        </div>
       </div>
     `;
 
@@ -426,7 +791,7 @@
           (!query || [post.title, post.slug, post.deck, post.excerpt, post.place, post.keywords, ...(post.tags || [])]
             .some((value) => String(value || "").toLowerCase().includes(query)));
       });
-      const empty = posts.length ? "没有符合条件的文章。" : inTrash ? "回收站为空。" : "暂无文章。";
+      const empty = posts.length ? "没有符合筛选条件的文章。" : inTrash ? "回收站为空。" : "暂无文章，点击右上角「新建文章」开始写作。";
       rows.innerHTML = visible.length ? visible.map((post) => `
         <tr>
           <td>
@@ -438,26 +803,36 @@
           <td><span class="badge ${post.status === "published" ? "badge-pub" : "badge-draft"}">
             ${post.status === "published" ? "已发布" : "草稿"}
           </span></td>
-          <td>${esc(inTrash ? new Date(post.trashedAt).toLocaleString("zh-CN") : post.date)}</td>
-          <td>${inTrash
+          <td style="font-size:13px;color:var(--a-muted);">${esc(inTrash ? formatDateTime(post.trashedAt) : post.date)}</td>
+          <td><div class="row-actions">${inTrash
             ? `<button class="btn btn-sm" data-post-action="restore" data-id="${post.id}" type="button">恢复</button>`
             : `<button class="btn btn-sm" data-post-action="edit" data-id="${post.id}" type="button">编辑</button>
                <button class="btn btn-sm" data-post-action="status" data-id="${post.id}" type="button">${post.status === "published" ? "转草稿" : "发布"}</button>
                <button class="btn btn-sm btn-danger" data-post-action="trash" data-id="${post.id}" type="button">移入回收站</button>`
-          }</td>
-        </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:var(--a-muted);padding:32px;">${empty}</td></tr>`;
+          }</div></td>
+        </tr>`).join("") : `<tr><td colspan="5" class="empty-state">${empty}</td></tr>`;
     }
 
-    for (const [id, key, event] of [
-      ["posts-query", "query", "input"],
-      ["posts-status", "status", "change"],
-      ["posts-category", "category", "change"],
-    ]) {
-      main.querySelector(`#${id}`).addEventListener(event, (event) => {
-        filters[key] = event.target.value;
+    main.querySelectorAll("[data-status-pill]").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        filters.status = pill.dataset.statusPill;
+        main.querySelectorAll("[data-status-pill]").forEach((p) => {
+          p.classList.toggle("is-active", p === pill);
+        });
         renderRows();
       });
-    }
+    });
+
+    main.querySelector("#posts-query").addEventListener("input", (event) => {
+      filters.query = event.target.value;
+      renderRows();
+    });
+
+    main.querySelector("#posts-category").addEventListener("change", (event) => {
+      filters.category = event.target.value;
+      renderRows();
+    });
+
     renderRows();
 
     main.querySelector("#post-trash-toggle").addEventListener("click", async (event) => {
@@ -509,12 +884,34 @@
       const route = `/api/admin/posts/${post.id}`;
       const action = button.dataset.postAction;
       const publish = post.status !== "published";
-      const confirmation = {
-        status: publish ? "确定公开发布这篇文章吗？" : "确定撤回这篇文章吗？",
-        trash: "确定将文章移入回收站吗？已发布文章会暂时下线。",
-        restore: publish ? "" : "恢复后文章将重新公开，确定恢复吗？",
-      }[action];
-      if (confirmation && !confirm(confirmation)) return;
+
+      if (action === "status") {
+        const ok = await confirmDialog({
+          title: publish ? "公开发布文章" : "撤回为草稿",
+          message: publish ? `确定公开发布《${post.title}》吗？` : `确定将《${post.title}》撤回为草稿吗？`,
+          detail: publish ? "发布后文章将立即展示在前台博客列表中。" : "撤回后前台访问该文章链接将不再公开可见。",
+          confirmText: publish ? "确认发布" : "转为草稿",
+          danger: !publish,
+        });
+        if (!ok) return;
+      } else if (action === "trash") {
+        const ok = await confirmDialog({
+          title: "移入回收站",
+          message: `确定将《${post.title}》移入回收站吗？`,
+          detail: "已发布文章移入回收站后会暂时下线，可随时从回收站恢复。",
+          confirmText: "移入回收站",
+          danger: true,
+        });
+        if (!ok) return;
+      } else if (action === "restore" && !publish) {
+        const ok = await confirmDialog({
+          title: "恢复已发布文章",
+          message: `确定恢复《${post.title}》吗？`,
+          detail: "该文章移入前为已发布状态，恢复后将重新公开。",
+          confirmText: "确认恢复",
+        });
+        if (!ok) return;
+      }
 
       button.disabled = true;
       try {
@@ -560,149 +957,180 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>${isNew ? "新建文章" : "编辑文章"}</h1>
-        <div style="display:flex;gap:10px;">
+        <div class="page-header-title">
+          <h1>${isNew ? "新建文章" : "编辑文章"}</h1>
+          <p class="page-subtitle">
+            <span class="badge ${isPublished ? "badge-pub" : "badge-draft"}">${isPublished ? "已发布" : "草稿"}</span>
+            ${p.slug ? ` · /${esc(p.slug)}` : ""}
+          </p>
+        </div>
+        <div class="post-list-actions" id="editor-header-actions">
           <button class="btn" id="back-posts-btn" type="button">← 返回列表</button>
-          ${p.previewUrl ? `<a class="btn" id="preview-post-btn" href="${esc(p.previewUrl)}" target="_blank" rel="noopener noreferrer">预览已保存版本 ↗</a>` : ""}
+          <button class="btn" id="toggle-inspector-btn" type="button" aria-pressed="${state.editorInspectorOpen ? "true" : "false"}">${iconSvg("panel")} ${state.editorInspectorOpen ? "收起设置" : "文章设置"}</button>
+          ${p.previewUrl ? `<a class="btn" id="preview-post-btn" href="${esc(p.previewUrl)}" target="_blank" rel="noopener noreferrer">预览 ↗</a>` : ""}
           <button class="btn${isPublished ? " btn-primary" : ""}" id="save-post-btn" type="button">${isPublished ? "保存修改" : "保存草稿"}</button>
-          ${isPublished ? "" : '<button class="btn btn-primary" id="publish-post-btn" type="button">发布</button>'}
+          ${isPublished ? "" : '<button class="btn btn-primary" id="publish-post-btn" type="button">发布文章</button>'}
         </div>
       </div>
 
-      <div class="card">
-        <div class="grid-2">
-          <div class="field">
-            <label>文章标题 *</label>
-            <input class="input" id="post-title" value="${esc(p.title)}" placeholder="例如：在京都，把时间交给小巷。">
+      <div class="editor-workspace${state.editorInspectorOpen ? "" : " is-inspector-collapsed"}" id="editor-workspace">
+        <div class="editor-main">
+          <div class="card editor-title-card">
+            <input class="editor-title-input" id="post-title" value="${esc(p.title)}" placeholder="输入文章标题（例如：在京都，把时间交给小巷。）" aria-label="文章标题">
+            <input class="editor-deck-input" id="post-deck" value="${esc(p.deck)}" placeholder="副标题 / 一句话导语（可选）" aria-label="副标题或导语">
           </div>
-          <div class="field">
-            <label>URL Slug（留空自动生成）</label>
-            <input class="input" id="post-slug" value="${esc(p.slug)}" placeholder="kyoto-notes"${p.firstPublishedAt ? " readonly" : ""}>
-            ${p.firstPublishedAt ? '<button class="btn btn-sm" id="rename-post-btn" type="button">修改已发布地址</button>' : ""}
-          </div>
-        </div>
 
-        <div class="grid-3">
-          <div class="field">
-            <label>分类</label>
-            <select class="select" id="post-cat">
-              <option value="">未分类</option>
-              ${state.categories
-                .map(
-                  (c) =>
-                    `<option value="${c.id}"${Number(p.categoryId) === Number(c.id) ? " selected" : ""}>${esc(c.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label>状态</label>
-            <p>${isPublished ? "已发布" : "草稿"}</p>
-          </div>
-          <div class="field">
-            <label>发布日期</label>
-            <input class="input" id="post-date" type="date" value="${esc(initialDate)}">
-          </div>
-        </div>
+          <div class="card editor-canvas-card">
+            <div class="editor-mode-bar">
+              <div class="mode-tabs">
+                <button class="mode-tab${state.editorMode === "markdown" ? " is-active" : ""}" data-mode="markdown" type="button">Markdown 双栏</button>
+                <button class="mode-tab${state.editorMode === "wysiwyg" ? " is-active" : ""}" data-mode="wysiwyg" type="button"${turndown ? "" : " disabled"}>富文本编辑器</button>
+              </div>
+              <div class="editor-tools">
+                <button class="tool-btn" data-fmt="h2" type="button">H2 标题</button>
+                <button class="tool-btn" data-fmt="bold" type="button">加粗</button>
+                <button class="tool-btn" data-fmt="italic" type="button">斜体</button>
+                <button class="tool-btn" data-fmt="quote" type="button">引用</button>
+                <button class="tool-btn" data-fmt="code" type="button">代码块</button>
+                <button class="tool-btn" data-fmt="image" type="button">插入图片</button>
+                <button class="tool-btn is-active" id="sync-scroll-btn" type="button" aria-pressed="true"${state.editorMode === "markdown" ? "" : " hidden"}>同步滚动：开</button>
+              </div>
+            </div>
 
-        <div class="grid-2">
-          <div class="field">
-            <label>副标题 / 导语</label>
-            <input class="input" id="post-deck" value="${esc(p.deck)}" placeholder="一句简短的副标题">
-          </div>
-          <div class="field">
-            <label>标签（逗号分隔）</label>
-            <input class="input" id="post-tags" value="${esc((p.tags || []).join(", "))}" placeholder="#旅行, #随笔">
-          </div>
-        </div>
+            <div id="md-editor-box" class="md-split"${state.editorMode === "markdown" ? "" : " hidden"}>
+              <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文..."></textarea>
+              <div class="md-mirror" id="md-mirror" aria-hidden="true"></div>
+              <div class="md-preview" id="md-preview"></div>
+            </div>
 
-        <div class="field">
-          <label>摘要（展示在首页卡片）</label>
-          <textarea class="textarea" id="post-excerpt" rows="2">${esc(p.excerpt)}</textarea>
-        </div>
-
-        <div style="display:flex;align-items:center;gap:10px;margin-top:4px;">
-          <input type="checkbox" id="post-featured"${p.isFeatured ? " checked" : ""}>
-          <label for="post-featured" style="font-weight:600;cursor:pointer;">设为首页精选置顶文章</label>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 12px;">正文内容</h3>
-        <div class="editor-mode-bar">
-          <div class="mode-tabs">
-            <button class="mode-tab${state.editorMode === "markdown" ? " is-active" : ""}" data-mode="markdown" type="button">Markdown 双栏</button>
-            <button class="mode-tab${state.editorMode === "wysiwyg" ? " is-active" : ""}" data-mode="wysiwyg" type="button"${turndown ? "" : " disabled"}>富文本编辑器</button>
-          </div>
-          <div class="editor-tools">
-            <button class="tool-btn" data-fmt="h2" type="button">H2 标题</button>
-            <button class="tool-btn" data-fmt="bold" type="button">加粗</button>
-            <button class="tool-btn" data-fmt="italic" type="button">斜体</button>
-            <button class="tool-btn" data-fmt="quote" type="button">引用</button>
-            <button class="tool-btn" data-fmt="code" type="button">代码块</button>
-            <button class="tool-btn" data-fmt="image" type="button">插入图片</button>
-            <button class="tool-btn is-active" id="sync-scroll-btn" type="button" aria-pressed="true"${state.editorMode === "markdown" ? "" : " hidden"}>同步滚动：开</button>
-          </div>
-        </div>
-
-        <div id="md-editor-box" class="md-split"${state.editorMode === "markdown" ? "" : " hidden"}>
-          <textarea class="md-input" id="md-textarea" placeholder="在此输入 Markdown 正文..."></textarea>
-          <div class="md-mirror" id="md-mirror" aria-hidden="true"></div>
-          <div class="md-preview" id="md-preview"></div>
-        </div>
-
-        <div id="wysiwyg-box" class="wysiwyg-wrap"${state.editorMode === "wysiwyg" ? "" : " hidden"}>
-          <div class="wysiwyg-area" id="wysiwyg-area" contenteditable="true"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 14px;">封面与扩展字段（可选）</h3>
-        <div class="grid-2">
-          <div class="field">
-            <label>封面图 URL</label>
-            <div style="display:flex;gap:8px;">
-              <input class="input" id="post-cover" value="${esc(p.image)}" placeholder="/uploads/... 或 https://...">
-              <button class="btn" id="pick-cover-btn" type="button">选图/上传</button>
+            <div id="wysiwyg-box" class="wysiwyg-wrap"${state.editorMode === "wysiwyg" ? "" : " hidden"}>
+              <div class="wysiwyg-area" id="wysiwyg-area" contenteditable="true"></div>
             </div>
           </div>
-          <div class="field">
-            <label>封面图 Alt 描述</label>
-            <input class="input" id="post-cover-alt" value="${esc(p.imageAlt)}">
-          </div>
         </div>
-        <div class="grid-3">
-          <div class="field">
-            <label>封面图注</label>
-            <input class="input" id="post-hero-caption" value="${esc(p.heroCaption)}">
-          </div>
-          <div class="field">
-            <label>地点（如：日本 · 京都）</label>
-            <input class="input" id="post-place" value="${esc(p.place)}">
-          </div>
-          <div class="field">
-            <label>经纬度坐标</label>
-            <input class="input" id="post-coords" value="${esc(p.coords)}" placeholder="35°00′N 135°46′E">
-          </div>
-        </div>
-        <div class="field">
-          <label>侧边栏便签（适用于杂志手记风侧边栏）</label>
-          <div id="notes-rows">
-            ${notes
-              .map(
-                (n, idx) => `
-              <div class="kv-row" data-note-row="${idx}">
-                <input class="input note-label" value="${esc(n.label)}" placeholder="项目名（如：交通）">
-                <input class="input note-val" value="${esc(n.value)}" placeholder="说明内容">
-                <button class="btn btn-danger btn-sm remove-note-btn" type="button">删除</button>
-              </div>`
-              )
-              .join("")}
-          </div>
-          <button class="btn btn-sm" id="add-note-btn" type="button" style="align-self:flex-start;margin-top:4px;">+ 添加一条便签</button>
-        </div>
+
+        <aside class="editor-inspector" aria-label="文章设置">
+          <details class="inspector-group" open>
+            <summary>发布与分类</summary>
+            <div class="inspector-group-body">
+              <div class="field">
+                <label for="post-slug">URL Slug（留空自动生成）</label>
+                <input class="input" id="post-slug" value="${esc(p.slug)}" placeholder="kyoto-notes"${p.firstPublishedAt ? " readonly" : ""}>
+                ${p.firstPublishedAt ? '<button class="btn btn-sm" id="rename-post-btn" type="button" style="align-self:flex-start;">修改已发布地址</button>' : ""}
+              </div>
+              <div class="field">
+                <label for="post-cat">文章分类</label>
+                <select class="select" id="post-cat">
+                  <option value="">未分类</option>
+                  ${state.categories
+                    .map(
+                      (c) =>
+                        `<option value="${c.id}"${Number(p.categoryId) === Number(c.id) ? " selected" : ""}>${esc(c.name)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label for="post-date">发布日期</label>
+                <input class="input" id="post-date" type="date" value="${esc(initialDate)}">
+              </div>
+              <label class="checkbox-row" for="post-featured">
+                <input type="checkbox" id="post-featured"${p.isFeatured ? " checked" : ""}>
+                <span>设为首页精选置顶文章</span>
+              </label>
+            </div>
+          </details>
+
+          <details class="inspector-group" open>
+            <summary>摘要与标签</summary>
+            <div class="inspector-group-body">
+              <div class="field">
+                <label for="post-tags">标签（逗号分隔）</label>
+                <input class="input" id="post-tags" value="${esc((p.tags || []).join(", "))}" placeholder="#旅行, #随笔">
+              </div>
+              <div class="field">
+                <label for="post-excerpt">摘要（展示在首页卡片）</label>
+                <textarea class="textarea" id="post-excerpt" rows="3" placeholder="简述文章主要内容...">${esc(p.excerpt)}</textarea>
+              </div>
+            </div>
+          </details>
+
+          <details class="inspector-group"${p.image || p.imageAlt || p.heroCaption ? " open" : ""}>
+            <summary>封面图片</summary>
+            <div class="inspector-group-body">
+              <div class="field">
+                <label for="post-cover">封面图 URL</label>
+                <div style="display:flex;gap:8px;">
+                  <input class="input" id="post-cover" value="${esc(p.image)}" placeholder="/uploads/... 或 https://...">
+                  <button class="btn btn-sm" id="pick-cover-btn" type="button">选图</button>
+                </div>
+                <div class="cover-thumb-preview" id="cover-thumb-wrap"${p.image ? "" : " hidden"}>
+                  <img id="cover-thumb-img" src="${esc(p.image)}" alt="">
+                </div>
+              </div>
+              <div class="field">
+                <label for="post-cover-alt">封面图 Alt 描述</label>
+                <input class="input" id="post-cover-alt" value="${esc(p.imageAlt)}">
+              </div>
+              <div class="field">
+                <label for="post-hero-caption">封面图注</label>
+                <input class="input" id="post-hero-caption" value="${esc(p.heroCaption)}">
+              </div>
+            </div>
+          </details>
+
+          <details class="inspector-group"${p.place || p.coords || notes.length ? " open" : ""}>
+            <summary>地点与杂志手记便签</summary>
+            <div class="inspector-group-body">
+              <div class="field">
+                <label for="post-place">地点（如：日本 · 京都）</label>
+                <input class="input" id="post-place" value="${esc(p.place)}">
+              </div>
+              <div class="field">
+                <label for="post-coords">经纬度坐标</label>
+                <input class="input" id="post-coords" value="${esc(p.coords)}" placeholder="35°00′N 135°46′E">
+              </div>
+              <div class="field">
+                <label>侧边栏便签</label>
+                <div id="notes-rows">
+                  ${notes
+                    .map(
+                      (n, idx) => `
+                    <div class="kv-row" data-note-row="${idx}">
+                      <input class="input note-label" value="${esc(n.label)}" placeholder="项目（如：交通）">
+                      <input class="input note-val" value="${esc(n.value)}" placeholder="说明">
+                      <button class="btn btn-danger btn-sm remove-note-btn" type="button">删</button>
+                    </div>`
+                    )
+                    .join("")}
+                </div>
+                <button class="btn btn-sm" id="add-note-btn" type="button" style="align-self:flex-start;margin-top:4px;">+ 添加便签</button>
+              </div>
+            </div>
+          </details>
+        </aside>
       </div>
     `;
+
+    const workspace = document.getElementById("editor-workspace");
+    const toggleInspectorBtn = document.getElementById("toggle-inspector-btn");
+    toggleInspectorBtn.addEventListener("click", () => {
+      state.editorInspectorOpen = !state.editorInspectorOpen;
+      workspace.classList.toggle("is-inspector-collapsed", !state.editorInspectorOpen);
+      toggleInspectorBtn.setAttribute("aria-pressed", String(state.editorInspectorOpen));
+      toggleInspectorBtn.innerHTML = `${iconSvg("panel")} ${state.editorInspectorOpen ? "收起设置" : "文章设置"}`;
+    });
+
+    const coverInput = document.getElementById("post-cover");
+    const coverThumbWrap = document.getElementById("cover-thumb-wrap");
+    const coverThumbImg = document.getElementById("cover-thumb-img");
+    function updateCoverPreview() {
+      const val = coverInput.value.trim();
+      coverThumbWrap.hidden = !val;
+      if (val) coverThumbImg.src = val;
+      else coverThumbImg.removeAttribute("src");
+    }
+    coverInput.addEventListener("input", updateCoverPreview);
 
     const mdTextarea = document.getElementById("md-textarea");
     let markdownSource = String(p.contentMd || "");
@@ -866,6 +1294,8 @@
     let richSource = "";
     let richInitialHtml = "";
     const richNote = document.createElement("p");
+    richNote.className = "notice-banner is-warn";
+    richNote.style.margin = "14px 20px 0";
     richNote.hidden = true;
     richNote.textContent = "正文包含富文本无法保真的 Markdown 结构。请切回 Markdown 模式编辑。";
     wysiwygArea.before(richNote);
@@ -948,7 +1378,6 @@
       });
     }
 
-    // Mode toggle (Markdown <-> Rich Text WYSIWYG)
     main.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextMode = btn.dataset.mode;
@@ -975,7 +1404,6 @@
       });
     });
 
-    // Formatting toolbar
     function insertMarkdownSnippet(before, after = "", placeholder = "") {
       const start = mdTextarea.selectionStart;
       const end = mdTextarea.selectionEnd;
@@ -1050,7 +1478,6 @@
       });
     });
 
-    // Notes dynamic rows
     const notesBox = document.getElementById("notes-rows");
     function bindNoteRemoves() {
       notesBox.querySelectorAll(".remove-note-btn").forEach((btn) => {
@@ -1066,9 +1493,9 @@
       const row = document.createElement("div");
       row.className = "kv-row";
       row.innerHTML = `
-        <input class="input note-label" placeholder="项目名（如：交通）">
-        <input class="input note-val" placeholder="说明内容">
-        <button class="btn btn-danger btn-sm remove-note-btn" type="button">删除</button>
+        <input class="input note-label" placeholder="项目（如：交通）">
+        <input class="input note-val" placeholder="说明">
+        <button class="btn btn-danger btn-sm remove-note-btn" type="button">删</button>
       `;
       notesBox.appendChild(row);
       bindNoteRemoves();
@@ -1081,6 +1508,7 @@
         if (!document.getElementById("post-cover-alt").value && alt) {
           document.getElementById("post-cover-alt").value = alt;
         }
+        updateCoverPreview();
         rememberEdits();
       }, getEditorUploadContext());
     });
@@ -1101,6 +1529,7 @@
       })),
       contentMd: state.editorMode === "markdown" ? readMarkdown() : readRichText(),
     });
+
     const recoveryKey = `fieldnotes.editor.v1:${state.user?.id || state.user?.username}:${p.id || "new"}`;
     let baseline = JSON.stringify(readForm());
     let expectedUpdatedAt = p.updatedAt;
@@ -1137,17 +1566,28 @@
 
     editor.flushRecovery = flushRecovery;
     editor.stopRecoveryTimer = () => clearTimeout(recoveryTimer);
-    try {
-      const recovered = JSON.parse(localStorage.getItem(recoveryKey) || "null");
-      if (recovered?.form) {
-        const isStale = p.id && recovered.expectedUpdatedAt !== p.updatedAt;
-        const prompt = isStale
-          ? "本地恢复稿基于较旧版本。恢复后可复制内容，再重新打开最新版本手动合并。要查看恢复稿吗？"
-          : "发现此文章未提交的编辑内容。要恢复吗？";
-        if (confirm(prompt)) {
+
+    (async function checkRecovery() {
+      try {
+        const recovered = JSON.parse(localStorage.getItem(recoveryKey) || "null");
+        if (!recovered?.form) return;
+        const isStale = Boolean(p.id && recovered.expectedUpdatedAt !== p.updatedAt);
+        const shouldRestore = await confirmDialog({
+          title: isStale ? "发现旧版本本地恢复稿" : "发现未提交的本地编辑",
+          message: isStale
+            ? "本地恢复稿基于较旧的服务端版本。是否先加载恢复稿以复制内容？"
+            : "检测到此文章在当前浏览器有未保存的编辑内容，是否恢复？",
+          detail: isStale
+            ? "加载后可复制恢复稿正文，再重新打开最新版本手动合并。"
+            : "点击「放弃恢复稿」将清除本地暂存，保留服务端当前内容。",
+          confirmText: isStale ? "查看恢复稿" : "恢复内容",
+          cancelText: "放弃恢复稿",
+        });
+        if (!main.isConnected) return;
+        if (shouldRestore) {
           const { form } = recovered;
           expectedUpdatedAt = recovered.expectedUpdatedAt;
-          recoveredFromStaleVersion = Boolean(isStale);
+          recoveredFromStaleVersion = isStale;
           for (const [key, input] of Object.entries(inputs)) {
             if (typeof form[key] === "string" && !(key === "slug" && p.firstPublishedAt)) {
               input.value = form[key];
@@ -1161,11 +1601,13 @@
             row.querySelector(".note-label").value = note.label;
             row.querySelector(".note-val").value = note.value;
           }
+          updateCoverPreview();
           writeMarkdown(form.contentMd || "");
           syncPreview();
           if (isStale) {
             const copy = document.createElement("button");
             copy.className = "btn";
+            copy.type = "button";
             copy.textContent = "复制恢复稿正文";
             copy.onclick = async () => {
               try {
@@ -1177,15 +1619,15 @@
                 toast("请手动复制选中的正文");
               }
             };
-            main.querySelector(".page-header > div").appendChild(copy);
+            document.getElementById("editor-header-actions")?.appendChild(copy);
           }
         } else {
           clearRecovery();
         }
+      } catch {
+        // Damaged recovery entry does not block editing.
       }
-    } catch {
-      // A damaged recovery entry does not prevent normal editing.
-    }
+    })();
 
     main.addEventListener("input", rememberEdits);
     main.addEventListener("change", rememberEdits);
@@ -1198,9 +1640,10 @@
       renderApp();
     }
 
-    document.getElementById("back-posts-btn").addEventListener("click", () => {
-      if (canLeaveEditor()) returnToPosts();
+    document.getElementById("back-posts-btn").addEventListener("click", async () => {
+      if (await confirmLeaveEditor()) returnToPosts();
     });
+
     document.getElementById("preview-post-btn")?.addEventListener("click", (event) => {
       if (editor.isDirty()) {
         event.preventDefault();
@@ -1232,7 +1675,7 @@
         const fresh = await api("/api/admin/posts");
         state.posts = fresh.posts;
       } catch {
-        // The successful update is already reflected in the local list.
+        // The successful update is already reflected in local list.
       }
       editor.stopRecoveryTimer();
       state.editingPost = { ...post, previewUrl: links.previewUrl };
@@ -1240,9 +1683,15 @@
       renderApp();
     }
 
-    document.getElementById("rename-post-btn")?.addEventListener("click", () => {
+    document.getElementById("rename-post-btn")?.addEventListener("click", async () => {
       if (editor.isDirty()) return toast("请先保存修改，再更新文章地址");
-      const requested = window.prompt("输入新地址。旧地址将跳转到新地址。", p.slug);
+      const requested = await promptDialog({
+        title: "修改已发布文章地址",
+        message: "请输入新的 Slug 地址。旧地址将自动保留重定向跳转到新地址。",
+        defaultValue: p.slug,
+        placeholder: "new-post-slug",
+        confirmText: "更新地址",
+      });
       if (!requested?.trim() || requested.trim() === p.slug) return;
       runEditorAction(async () => {
         const result = await api(`/api/admin/posts/${p.id}`, {
@@ -1281,8 +1730,14 @@
       toast(isPublished ? "修改已保存" : "草稿已保存");
     }));
 
-    document.getElementById("publish-post-btn")?.addEventListener("click", () => {
-      if (!confirm("确定公开发布这篇文章吗？")) return;
+    document.getElementById("publish-post-btn")?.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "公开发布文章",
+        message: "确定要公开发布这篇文章吗？",
+        detail: "发布后将展示在前台博客首页及对应分类下。",
+        confirmText: "确认发布",
+      });
+      if (!ok) return;
       runEditorAction(async () => {
         const saved = !p.id || editor.isDirty() ? await savePost() : null;
         const id = saved?.post.id || p.id;
@@ -1315,128 +1770,176 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>主页与站点信息编辑</h1>
+        <div class="page-header-title">
+          <h1>主页与站点信息编辑</h1>
+          <p class="page-subtitle">各分段修改均会保留，点击右上角即可一次性保存全部设置。</p>
+        </div>
         <button class="btn btn-primary" id="save-home-btn" type="button">保存全部设置</button>
       </div>
 
-      <div class="card">
-        <h3 style="margin:0 0 14px;">站点品牌与 SEO</h3>
-        <div class="grid-3">
-          <div class="field"><label>品牌主名称</label><input class="input" id="s-brandName" value="${esc(site.brandName)}"></div>
-          <div class="field"><label>品牌点缀符</label><input class="input" id="s-brandDot" value="${esc(site.brandDot)}"></div>
-          <div class="field"><label>品牌副名称</label><input class="input" id="s-brandSub" value="${esc(site.brandSub)}"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>网页 Title</label><input class="input" id="s-title" value="${esc(site.title)}"></div>
-          <div class="field"><label>Favicon 路径</label><input class="input" id="s-favicon" value="${esc(site.favicon)}"></div>
-        </div>
-        <div class="field"><label>站点描述（Meta Description）</label><textarea class="textarea" id="s-desc" rows="2">${esc(site.description)}</textarea></div>
+      <div class="subtabs-bar" role="tablist" aria-label="主页设置分类">
+        <button class="subtab-btn" role="tab" id="tab-hp-brand" data-subtab="brand" type="button" aria-selected="true">品牌与主视觉</button>
+        <button class="subtab-btn" role="tab" id="tab-hp-author" data-subtab="author" type="button" aria-selected="false">作者档案</button>
+        <button class="subtab-btn" role="tab" id="tab-hp-footer" data-subtab="footer" type="button" aria-selected="false">区块与页脚</button>
       </div>
 
-      <div class="card">
-        <h3 style="margin:0 0 14px;">Hero 顶部主视觉</h3>
-        <div class="grid-2">
-          <div class="field"><label>英文 Kicker</label><input class="input" id="h-kicker" value="${esc(hero.kicker)}"></div>
-          <div class="field"><label>英文脚注</label><input class="input" id="h-footEn" value="${esc(hero.footEn)}"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>主标语第一行</label><input class="input" id="h-line1" value="${esc(hero.titleLine1)}"></div>
-          <div class="field"><label>主标语第二行（强调色）</label><input class="input" id="h-line2" value="${esc(hero.titleLine2)}"></div>
-        </div>
-        <div class="grid-3">
-          <div class="field"><label>右侧副文案</label><textarea class="textarea" id="h-aside" rows="2">${esc(hero.asideText)}</textarea></div>
-          <div class="field"><label>期号标签</label><input class="input" id="h-issueNo" value="${esc(hero.issueNo)}"></div>
-          <div class="field"><label>期号日期</label><input class="input" id="h-issueDate" value="${esc(hero.issueDate)}"></div>
-        </div>
-      </div>
+      <div role="tabpanel" aria-labelledby="tab-hp-brand" data-subpanel="brand">
+        <div class="tabpanel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">站点品牌与 SEO</h2>
+                <p class="card-desc">用于导航栏品牌展示、浏览器标签页标题与搜索引擎描述。</p>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="field"><label for="s-brandName">品牌主名称</label><input class="input" id="s-brandName" value="${esc(site.brandName)}"></div>
+              <div class="field"><label for="s-brandDot">品牌点缀符</label><input class="input" id="s-brandDot" value="${esc(site.brandDot)}"></div>
+              <div class="field"><label for="s-brandSub">品牌副名称</label><input class="input" id="s-brandSub" value="${esc(site.brandSub)}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="s-title">网页 Title</label><input class="input" id="s-title" value="${esc(site.title)}"></div>
+              <div class="field"><label for="s-favicon">Favicon 路径</label><input class="input" id="s-favicon" value="${esc(site.favicon)}"></div>
+            </div>
+            <div class="field"><label for="s-desc">站点描述（Meta Description）</label><textarea class="textarea" id="s-desc" rows="2">${esc(site.description)}</textarea></div>
+          </div>
 
-      <div class="card">
-        <h3 style="margin:0 0 14px;">文章列表区块</h3>
-        <div class="grid-3">
-          <div class="field"><label>Kicker</label><input class="input" id="sec-kicker" value="${esc(sec.kicker)}"></div>
-          <div class="field"><label>区块标题</label><input class="input" id="sec-title" value="${esc(sec.title)}"></div>
-          <div class="field"><label>精选标签文案</label><input class="input" id="sec-featTag" value="${esc(sec.featuredTag)}"></div>
-        </div>
-        <div class="field"><label>区块说明文字</label><textarea class="textarea" id="sec-desc" rows="2">${esc(sec.description)}</textarea></div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 14px;">关于作者档案</h3>
-        <div class="grid-3">
-          <div class="field"><label>作者名</label><input class="input" id="a-name" value="${esc(about.name)}"></div>
-          <div class="field"><label>头衔 / 角色</label><input class="input" id="a-role" value="${esc(about.role)}"></div>
-          <div class="field"><label>印章单字（无头像时显示）</label><input class="input" id="a-stamp" value="${esc(about.stamp)}"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label>作者头像 URL（可选）</label>
-            <div style="display:flex;gap:8px;">
-              <input class="input" id="a-avatar" value="${esc(about.avatarUrl || "")}" placeholder="留空则展示文字印章">
-              <button class="btn" id="pick-avatar-btn" type="button">选图/上传</button>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Hero 顶部主视觉</h2>
+                <p class="card-desc">控制前台首页顶部的标语、期刊期号与副文案。</p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="h-kicker">英文 Kicker</label><input class="input" id="h-kicker" value="${esc(hero.kicker)}"></div>
+              <div class="field"><label for="h-footEn">英文脚注</label><input class="input" id="h-footEn" value="${esc(hero.footEn)}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="h-line1">主标语第一行</label><input class="input" id="h-line1" value="${esc(hero.titleLine1)}"></div>
+              <div class="field"><label for="h-line2">主标语第二行（强调色）</label><input class="input" id="h-line2" value="${esc(hero.titleLine2)}"></div>
+            </div>
+            <div class="grid-3">
+              <div class="field"><label for="h-aside">右侧副文案</label><textarea class="textarea" id="h-aside" rows="2">${esc(hero.asideText)}</textarea></div>
+              <div class="field"><label for="h-issueNo">期号标签</label><input class="input" id="h-issueNo" value="${esc(hero.issueNo)}"></div>
+              <div class="field"><label for="h-issueDate">期号日期</label><input class="input" id="h-issueDate" value="${esc(hero.issueDate)}"></div>
             </div>
           </div>
-          <div class="field"><label>落款时间信息</label><input class="input" id="a-meta" value="${esc(about.meta)}"></div>
-        </div>
-        <div class="field"><label>导语</label><input class="input" id="a-lead" value="${esc(about.lead)}"></div>
-        <div class="field"><label>个人简介（每段以空行分隔）</label><textarea class="textarea" id="a-paras" rows="4">${esc((about.paragraphs || []).join("\n\n"))}</textarea></div>
-        <div class="grid-2">
-          <div class="field"><label>签名</label><input class="input" id="a-sig" value="${esc(about.signature)}"></div>
-          <div class="field"><label>个人名言</label><textarea class="textarea" id="a-quote" rows="2">${esc(about.quote)}</textarea></div>
-        </div>
-        <div class="field">
-          <label>作者档案条目（Key / Value）</label>
-          <div id="facts-rows">
-            ${(about.facts || [])
-              .map(
-                (f) => `
-              <div class="kv-row">
-                <input class="input fact-k" value="${esc(f.label)}" placeholder="标签（如：现居）">
-                <input class="input fact-v" value="${esc(f.value)}" placeholder="内容（如：杭州）">
-                <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
-              </div>`
-              )
-              .join("")}
-          </div>
-          <button class="btn btn-sm" id="add-fact-btn" type="button" style="align-self:flex-start;">+ 添加档案条目</button>
-        </div>
-        <div class="field">
-          <label>社交链接（名称 / URL）</label>
-          <div id="social-rows">
-            ${(about.socialLinks || [])
-              .map(
-                (l) => `
-              <div class="kv-row">
-                <input class="input soc-k" value="${esc(l.label)}" placeholder="名称（如：GitHub）">
-                <input class="input soc-v" value="${esc(l.url)}" placeholder="https://...">
-                <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
-              </div>`
-              )
-              .join("")}
-          </div>
-          <button class="btn btn-sm" id="add-social-btn" type="button" style="align-self:flex-start;">+ 添加社交链接</button>
         </div>
       </div>
 
-      <div class="card">
-        <h3 style="margin:0 0 14px;">编者按与页脚版权</h3>
-        <div class="grid-2">
-          <div class="field"><label>编者按引语</label><textarea class="textarea" id="c-quote" rows="2">${esc(closing.quote)}</textarea></div>
-          <div class="field"><label>编者按署名</label><input class="input" id="c-cite" value="${esc(closing.cite)}"></div>
+      <div role="tabpanel" aria-labelledby="tab-hp-author" data-subpanel="author" hidden>
+        <div class="tabpanel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">关于作者档案</h2>
+                <p class="card-desc">展示在首页作者栏，可配置文字印章或上传头像、个人简介与社交链接。</p>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="field"><label for="a-name">作者名</label><input class="input" id="a-name" value="${esc(about.name)}"></div>
+              <div class="field"><label for="a-role">头衔 / 角色</label><input class="input" id="a-role" value="${esc(about.role)}"></div>
+              <div class="field"><label for="a-stamp">印章单字（无头像时显示）</label><input class="input" id="a-stamp" value="${esc(about.stamp)}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="a-avatar">作者头像 URL（可选）</label>
+                <div style="display:flex;gap:8px;">
+                  <input class="input" id="a-avatar" value="${esc(about.avatarUrl || "")}" placeholder="留空则展示文字印章">
+                  <button class="btn" id="pick-avatar-btn" type="button">选图/上传</button>
+                </div>
+              </div>
+              <div class="field"><label for="a-meta">落款时间信息</label><input class="input" id="a-meta" value="${esc(about.meta)}"></div>
+            </div>
+            <div class="field"><label for="a-lead">导语</label><input class="input" id="a-lead" value="${esc(about.lead)}"></div>
+            <div class="field"><label for="a-paras">个人简介（每段以空行分隔）</label><textarea class="textarea" id="a-paras" rows="4">${esc((about.paragraphs || []).join("\n\n"))}</textarea></div>
+            <div class="grid-2">
+              <div class="field"><label for="a-sig">签名</label><input class="input" id="a-sig" value="${esc(about.signature)}"></div>
+              <div class="field"><label for="a-quote">个人名言</label><textarea class="textarea" id="a-quote" rows="2">${esc(about.quote)}</textarea></div>
+            </div>
+            <div class="field">
+              <label>作者档案条目（Key / Value）</label>
+              <div id="facts-rows">
+                ${(about.facts || [])
+                  .map(
+                    (f) => `
+                  <div class="kv-row">
+                    <input class="input fact-k" value="${esc(f.label)}" placeholder="标签（如：现居）">
+                    <input class="input fact-v" value="${esc(f.value)}" placeholder="内容（如：杭州）">
+                    <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+              <button class="btn btn-sm" id="add-fact-btn" type="button" style="align-self:flex-start;">+ 添加档案条目</button>
+            </div>
+            <div class="field">
+              <label>社交链接（名称 / URL）</label>
+              <div id="social-rows">
+                ${(about.socialLinks || [])
+                  .map(
+                    (l) => `
+                  <div class="kv-row">
+                    <input class="input soc-k" value="${esc(l.label)}" placeholder="名称（如：GitHub）">
+                    <input class="input soc-v" value="${esc(l.url)}" placeholder="https://...">
+                    <button class="btn btn-danger btn-sm rm-row" type="button">删除</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+              <button class="btn btn-sm" id="add-social-btn" type="button" style="align-self:flex-start;">+ 添加社交链接</button>
+            </div>
+          </div>
         </div>
-        <div class="grid-2">
-          <div class="field"><label>页脚简介</label><textarea class="textarea" id="f-desc" rows="2">${esc(footer.description)}</textarea></div>
-          <div class="field"><label>页脚期号</label><input class="input" id="f-issue" value="${esc(footer.issue)}"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>版权与影像说明</label><textarea class="textarea" id="f-creditsBody" rows="2">${esc(footer.creditsBody)}</textarea></div>
-          <div class="field"><label>影像来源备注</label><textarea class="textarea" id="f-creditsLinks" rows="2">${esc(footer.creditsLinks)}</textarea></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>底部版权行</label><input class="input" id="f-copy" value="${esc(footer.copyright)}"></div>
-          <div class="field"><label>底部英文标语</label><input class="input" id="f-tagline" value="${esc(footer.tagline)}"></div>
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-hp-footer" data-subpanel="footer" hidden>
+        <div class="tabpanel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">文章列表区块</h2>
+                <p class="card-desc">首页文章陈列区的标题、说明和精选标签。</p>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="field"><label for="sec-kicker">Kicker</label><input class="input" id="sec-kicker" value="${esc(sec.kicker)}"></div>
+              <div class="field"><label for="sec-title">区块标题</label><input class="input" id="sec-title" value="${esc(sec.title)}"></div>
+              <div class="field"><label for="sec-featTag">精选标签文案</label><input class="input" id="sec-featTag" value="${esc(sec.featuredTag)}"></div>
+            </div>
+            <div class="field"><label for="sec-desc">区块说明文字</label><textarea class="textarea" id="sec-desc" rows="2">${esc(sec.description)}</textarea></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">编者按与页脚版权</h2>
+                <p class="card-desc">页面末尾编者寄语、影像声明与版权标注。</p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="c-quote">编者按引语</label><textarea class="textarea" id="c-quote" rows="2">${esc(closing.quote)}</textarea></div>
+              <div class="field"><label for="c-cite">编者按署名</label><input class="input" id="c-cite" value="${esc(closing.cite)}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="f-desc">页脚简介</label><textarea class="textarea" id="f-desc" rows="2">${esc(footer.description)}</textarea></div>
+              <div class="field"><label for="f-issue">页脚期号</label><input class="input" id="f-issue" value="${esc(footer.issue)}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="f-creditsBody">版权与影像说明</label><textarea class="textarea" id="f-creditsBody" rows="2">${esc(footer.creditsBody)}</textarea></div>
+              <div class="field"><label for="f-creditsLinks">影像来源备注</label><textarea class="textarea" id="f-creditsLinks" rows="2">${esc(footer.creditsLinks)}</textarea></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="f-copy">底部版权行</label><input class="input" id="f-copy" value="${esc(footer.copyright)}"></div>
+              <div class="field"><label for="f-tagline">底部英文标语</label><input class="input" id="f-tagline" value="${esc(footer.tagline)}"></div>
+            </div>
+          </div>
         </div>
       </div>
     `;
+
+    bindSubtabs(main, "homepage");
 
     function bindRowDeletes(container) {
       container.querySelectorAll(".rm-row").forEach((b) => {
@@ -1563,7 +2066,10 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>主题模板切换</h1>
+        <div class="page-header-title">
+          <h1>主题模板切换</h1>
+          <p class="page-subtitle">选择前台博客的阅读版式，可实时预览效果后再启用。</p>
+        </div>
       </div>
       <div class="tpl-grid">
         ${templates
@@ -1572,7 +2078,7 @@
             return `
             <div class="tpl-card${active ? " is-active" : ""}">
               <div class="tpl-swatch" style="background:${esc(t.bg)};color:${esc(t.accent)};">
-                <span style="font-size:12px;font-weight:600;text-transform:uppercase;">${esc(t.englishName)}</span>
+                <span style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">${esc(t.englishName)}</span>
                 <strong style="font-size:20px;">${esc(t.name)}</strong>
               </div>
               <div class="tpl-body">
@@ -1595,25 +2101,17 @@
       btn.addEventListener("click", () => {
         const tplId = btn.dataset.previewTpl;
         const tpl = templates.find((x) => x.id === tplId);
-        const modalRoot = document.getElementById("modal-root");
-        modalRoot.innerHTML = `
-          <div class="modal-backdrop" id="preview-modal">
-            <div class="modal-box">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                <strong>模板实时预览：${esc(tpl?.name || tplId)}</strong>
-                <div style="display:flex;gap:8px;">
-                  <a class="btn btn-sm" href="/?preview_template=${encodeURIComponent(tplId)}" target="_blank">新窗口打开 ↗</a>
-                  <button class="btn btn-sm" id="close-preview" type="button">关闭</button>
-                </div>
-              </div>
-              <iframe class="preview-iframe" src="/?preview_template=${encodeURIComponent(tplId)}"></iframe>
-            </div>
-          </div>
-        `;
-        document.getElementById("close-preview").onclick = () => (modalRoot.innerHTML = "");
-        document.getElementById("preview-modal").onclick = (e) => {
-          if (e.target.id === "preview-modal") modalRoot.innerHTML = "";
-        };
+        const url = `/?preview_template=${encodeURIComponent(tplId)}`;
+        openModal({
+          title: `模板实时预览：${tpl?.name || tplId}`,
+          size: "lg",
+          closedby: "any",
+          bodyHtml: `<iframe class="preview-iframe" src="${esc(url)}"></iframe>`,
+          footerHtml: `
+            <a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${iconSvg("external")} 新窗口打开</a>
+            <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+          `,
+        });
       });
     });
 
@@ -1635,20 +2133,29 @@
   function renderCategoriesTab(main) {
     main.innerHTML = `
       <div class="page-header">
-        <h1>分类管理</h1>
+        <div class="page-header-title">
+          <h1>分类管理</h1>
+          <p class="page-subtitle">共 ${state.categories.length} 个文章分类，数字越小排序越靠前。</p>
+        </div>
       </div>
+
       <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">新增分类</h2>
+          </div>
+        </div>
         <form id="add-cat-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
           <div class="field" style="margin:0;flex:1;min-width:180px;">
-            <label>分类名称</label>
+            <label for="new-cat-name">分类名称</label>
             <input class="input" id="new-cat-name" required placeholder="例如：技术随笔">
           </div>
           <div class="field" style="margin:0;width:180px;">
-            <label>Slug（可选）</label>
+            <label for="new-cat-slug">Slug（可选）</label>
             <input class="input" id="new-cat-slug" placeholder="tech-notes">
           </div>
           <div class="field" style="margin:0;width:100px;">
-            <label>排序</label>
+            <label for="new-cat-sort">排序</label>
             <input class="input" id="new-cat-sort" type="number" value="0">
           </div>
           <button class="btn btn-primary" type="submit">添加分类</button>
@@ -1658,24 +2165,30 @@
       <div class="card table-wrap">
         <table>
           <thead>
-            <tr><th>名称</th><th>Slug</th><th>排序</th><th>文章数</th><th>操作</th></tr>
+            <tr><th>名称</th><th>Slug</th><th>排序</th><th>文章数</th><th style="width:160px;">操作</th></tr>
           </thead>
           <tbody>
-            ${state.categories
-              .map(
-                (c) => `
-              <tr>
-                <td><input class="input cat-name-in" data-id="${c.id}" value="${esc(c.name)}"></td>
-                <td><input class="input cat-slug-in" data-id="${c.id}" value="${esc(c.slug)}"></td>
-                <td><input class="input cat-sort-in" data-id="${c.id}" type="number" value="${c.sort_order}" style="width:80px;"></td>
-                <td>${c.post_count}</td>
-                <td>
-                  <button class="btn btn-sm" data-save-cat="${c.id}" type="button">保存</button>
-                  <button class="btn btn-sm btn-danger" data-del-cat="${c.id}" type="button">删除</button>
-                </td>
-              </tr>`
-              )
-              .join("")}
+            ${
+              state.categories.length
+                ? state.categories
+                    .map(
+                      (c) => `
+                  <tr>
+                    <td><input class="input cat-name-in" data-id="${c.id}" value="${esc(c.name)}" aria-label="分类名称"></td>
+                    <td><input class="input cat-slug-in" data-id="${c.id}" value="${esc(c.slug)}" aria-label="分类 Slug"></td>
+                    <td><input class="input cat-sort-in" data-id="${c.id}" type="number" value="${c.sort_order}" style="width:82px;" aria-label="分类排序"></td>
+                    <td><span class="badge badge-draft">${c.post_count} 篇</span></td>
+                    <td>
+                      <div class="row-actions">
+                        <button class="btn btn-sm" data-save-cat="${c.id}" type="button">保存</button>
+                        <button class="btn btn-sm btn-danger" data-del-cat="${c.id}" data-cat-name="${esc(c.name)}" type="button">删除</button>
+                      </div>
+                    </td>
+                  </tr>`
+                    )
+                    .join("")
+                : `<tr><td colspan="5" class="empty-state">暂无分类，请在上方添加。</td></tr>`
+            }
           </tbody>
         </table>
       </div>
@@ -1725,11 +2238,23 @@
     main.querySelectorAll("[data-del-cat]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.delCat);
-        if (!confirm("删除分类后，该分类下文章会变为「未分类」，确认删除？")) return;
-        await api(`/api/admin/categories/${id}?force=true`, { method: "DELETE" });
-        await loadAllAdminData();
-        renderApp();
-        toast("分类已删除");
+        const name = btn.dataset.catName;
+        const ok = await confirmDialog({
+          title: "删除分类",
+          message: `确认删除分类「${name}」吗？`,
+          detail: "删除后，该分类下的文章不会丢失，将自动变为「未分类」。",
+          confirmText: "确认删除",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api(`/api/admin/categories/${id}?force=true`, { method: "DELETE" });
+          await loadAllAdminData();
+          renderApp();
+          toast("分类已删除");
+        } catch (err) {
+          toast(err.message);
+        }
       });
     });
   }
@@ -1743,15 +2268,9 @@
   }
 
   function describeUploadTargetPath(ctx = {}) {
-    if (ctx.postId) {
-      return `/uploads/${ctx.postSlug || `post-${ctx.postId}`}/`;
-    }
-    if (ctx.forDraft) {
-      return `/uploads/${ctx.postSlug || "_drafts"}/`;
-    }
-    if (ctx.postSlug) {
-      return `/uploads/${ctx.postSlug}/`;
-    }
+    if (ctx.postId) return `/uploads/${ctx.postSlug || `post-${ctx.postId}`}/`;
+    if (ctx.forDraft) return `/uploads/${ctx.postSlug || "_drafts"}/`;
+    if (ctx.postSlug) return `/uploads/${ctx.postSlug}/`;
     return `/uploads/${ctx.folder || "common"}/`;
   }
 
@@ -1782,6 +2301,35 @@
     return res.file;
   }
 
+  function openMediaLightbox(mediaItem) {
+    openModal({
+      title: mediaItem.original_name || "图片预览",
+      size: "lg",
+      closedby: "any",
+      bodyHtml: `
+        <figure class="lightbox-figure">
+          <div class="lightbox-img-wrap">
+            <img src="${esc(mediaItem.url)}" alt="${esc(mediaItem.original_name)}">
+          </div>
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:13px;color:var(--a-muted);">
+            <span>目录：<code>/uploads/${esc(mediaItem.folder || "common")}/</code> · 大小：${esc(formatByteSize(mediaItem.size_bytes))}</span>
+            <code>${esc(mediaItem.url)}</code>
+          </div>
+        </figure>
+      `,
+      footerHtml: `
+        <button class="btn" type="button" id="lightbox-copy-btn">复制图片路径</button>
+        <button class="btn btn-primary" type="button" data-modal-close autofocus>关闭</button>
+      `,
+      onMount({ dialog }) {
+        dialog.querySelector("#lightbox-copy-btn").addEventListener("click", async () => {
+          await navigator.clipboard?.writeText(mediaItem.url);
+          toast("已复制图片路径：" + mediaItem.url);
+        });
+      },
+    });
+  }
+
   function renderMediaTab(main) {
     const folderMap = new Map();
     for (const f of state.mediaFolders || []) {
@@ -1803,10 +2351,7 @@
     }
 
     const folderList = Array.from(folderMap.values());
-    if (
-      state.mediaFolderFilter !== "__all__" &&
-      !folderMap.has(state.mediaFolderFilter)
-    ) {
+    if (state.mediaFolderFilter !== "__all__" && !folderMap.has(state.mediaFolderFilter)) {
       state.mediaFolderFilter = "__all__";
     }
 
@@ -1817,9 +2362,12 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>媒体图片库（${state.media.length}）</h1>
+        <div class="page-header-title">
+          <h1>媒体图片库</h1>
+          <p class="page-subtitle">共 ${state.media.length} 张图片 · 点击缩略图可查看大图。</p>
+        </div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-          <select class="select" id="media-upload-target" style="width:auto;min-width:210px;" title="选择上传保存的目标目录">
+          <select class="select" id="media-upload-target" style="width:auto;min-width:210px;" title="选择上传保存的目标目录" aria-label="选择上传目录">
             <option value="common"${state.mediaUploadTarget === "common" ? " selected" : ""}>上传到：通用目录 (/uploads/common/)</option>
             ${state.posts
               .map((post) => {
@@ -1843,7 +2391,7 @@
           .map(
             (f) => `
           <button class="media-folder-pill${state.mediaFolderFilter === f.folder ? " is-active" : ""}" data-folder-filter="${esc(f.folder)}" type="button" title="${esc(describeMediaFolder(f.folder, f.post_title))}">
-            📁 ${esc(describeMediaFolder(f.folder, f.post_title))} (${f.count})
+            ${esc(describeMediaFolder(f.folder, f.post_title))} (${f.count})
           </button>`
           )
           .join("")}
@@ -1856,11 +2404,13 @@
                 .map(
                   (m) => `
               <div class="media-item">
-                <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
+                <button class="media-thumb-btn" type="button" data-preview-media="${m.id}" aria-label="查看大图：${esc(m.original_name)}">
+                  <img src="${esc(m.url)}" alt="${esc(m.original_name)}" loading="lazy">
+                </button>
                 <div class="media-meta">
-                  <div class="media-folder-tag" title="${esc(describeMediaFolder(m.folder || "common", m.post_title))}">📁 ${esc(m.folder || "common")}${m.post_title ? ` · ${esc(m.post_title)}` : ""}</div>
+                  <div class="media-folder-tag" title="${esc(describeMediaFolder(m.folder || "common", m.post_title))}">${esc(m.folder || "common")}${m.post_title ? ` · ${esc(m.post_title)}` : ""}</div>
                   <div class="media-name" title="${esc(m.original_name)}">${esc(m.original_name)}</div>
-                  <div style="color:var(--a-muted);margin-bottom:8px;">${Math.round(m.size_bytes / 1024)} KB</div>
+                  <div style="color:var(--a-muted);margin-bottom:8px;">${formatByteSize(m.size_bytes)}</div>
                   <div class="media-btns">
                     <button class="btn btn-sm" data-copy-url="${esc(m.url)}" type="button">复制链接</button>
                     <button class="btn btn-sm btn-danger" data-del-media="${m.id}" type="button">删除</button>
@@ -1869,7 +2419,7 @@
               </div>`
                 )
                 .join("")
-            : `<p style="color:var(--a-muted);">${state.media.length ? "当前目录下暂无图片。" : "尚未上传任何图片，点击右上角「上传图片」添加。"}</p>`
+            : `<div class="card empty-state" style="grid-column:1/-1;">${state.media.length ? "当前目录下暂无图片。" : "尚未上传任何图片，点击右上角「上传图片」添加。"}</div>`
         }
       </div>
     `;
@@ -1902,6 +2452,13 @@
       }
     });
 
+    main.querySelectorAll("[data-preview-media]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = state.media.find((m) => m.id === Number(btn.dataset.previewMedia));
+        if (item) openMediaLightbox(item);
+      });
+    });
+
     main.querySelectorAll("[data-copy-url]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await navigator.clipboard?.writeText(btn.dataset.copyUrl);
@@ -1912,7 +2469,15 @@
     main.querySelectorAll("[data-del-media]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.delMedia);
-        if (!confirm("确定删除此图片文件吗？")) return;
+        const item = state.media.find((m) => m.id === id);
+        const ok = await confirmDialog({
+          title: "删除图片文件",
+          message: `确定要删除图片「${item?.original_name || id}」吗？`,
+          detail: "如果图片正被文章或站点设置引用，系统会阻止删除并提示引用位置。",
+          confirmText: "确认删除",
+          danger: true,
+        });
+        if (!ok) return;
         btn.disabled = true;
         try {
           await api(`/api/admin/media/${id}`, { method: "DELETE" });
@@ -1925,7 +2490,11 @@
             const usedBy = references.map(({ title, field, trashed }) => title
               ? `「${title}」${trashed ? "（回收站）" : ""} · ${field === "image" ? "封面" : "正文"}`
               : `站点设置 · ${field}`);
-            alert([error.message, ...usedBy].join("\n"));
+            await alertDialog({
+              title: "图片正在被引用，无法删除",
+              message: error.message,
+              lines: usedBy,
+            });
           } else {
             toast(error.message);
           }
@@ -1937,7 +2506,6 @@
   }
 
   function openMediaPicker(onPick, uploadContext = {}) {
-    const modalRoot = document.getElementById("modal-root");
     const hasPostScope = Boolean(uploadContext.postId || uploadContext.postSlug);
     const matchingPostMedia = state.media.filter((m) => {
       if (uploadContext.postId) return Number(m.post_id) === Number(uploadContext.postId);
@@ -1961,74 +2529,68 @@
       return state.media;
     }
 
+    const { dialog, close } = openModal({
+      title: "选择或上传图片",
+      size: "lg",
+      closedby: "any",
+      bodyHtml: `<div id="picker-body-inner"></div>`,
+    });
+
+    const container = dialog.querySelector("#picker-body-inner");
+
     function draw() {
       const items = getScopedList();
-      modalRoot.innerHTML = `
-        <div class="modal-backdrop" id="media-picker-modal">
-          <div class="modal-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-              <div>
-                <strong>选择或上传图片</strong>
-                <div class="media-target-hint">新上传将存至：${esc(targetPathHint)}${uploadContext.forDraft ? "（保存文章后自动归档）" : ""}</div>
-              </div>
-              <div style="display:flex;gap:8px;">
-                <label class="btn btn-primary btn-sm" style="cursor:pointer;">
-                  + 上传新图片
-                  <input type="file" id="picker-upload" accept="image/*" hidden>
-                </label>
-                <button class="btn btn-sm" id="close-picker" type="button">关闭</button>
-              </div>
-            </div>
-            <div class="media-filter-bar" style="margin-bottom:14px;">
-              ${
-                hasPostScope
-                  ? `<button class="media-folder-pill${pickerScope === "post" ? " is-active" : ""}" data-picker-scope="post" type="button">当前文章 (${matchingPostMedia.length})</button>`
-                  : ""
-              }
-              <button class="media-folder-pill${pickerScope === "common" ? " is-active" : ""}" data-picker-scope="common" type="button">通用目录 common</button>
-              <button class="media-folder-pill${pickerScope === "all" ? " is-active" : ""}" data-picker-scope="all" type="button">全部图片 (${state.media.length})</button>
-            </div>
-            <div class="media-grid">
-              ${
-                items.length
-                  ? items
-                      .map(
-                        (m) => `
-                    <div class="media-item" style="cursor:pointer;" data-pick-url="${esc(m.url)}" data-pick-alt="${esc(m.original_name)}">
-                      <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
-                      <div class="media-meta">
-                        <div class="media-folder-tag">📁 ${esc(m.folder || "common")}</div>
-                        <div class="media-name">${esc(m.original_name)}</div>
-                        <span style="color:var(--a-accent);font-weight:600;">点击选用</span>
-                      </div>
-                    </div>`
-                      )
-                      .join("")
-                  : `<p style="color:var(--a-muted);">当前视图暂无图片，可切换筛选或点击右上角「上传新图片」。</p>`
-              }
-            </div>
-          </div>
+      container.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <div class="media-target-hint">新上传将存至：${esc(targetPathHint)}${uploadContext.forDraft ? "（保存文章后自动归档）" : ""}</div>
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            + 上传新图片
+            <input type="file" id="picker-upload" accept="image/*" hidden>
+          </label>
+        </div>
+        <div class="media-filter-bar" style="margin-bottom:14px;">
+          ${
+            hasPostScope
+              ? `<button class="media-folder-pill${pickerScope === "post" ? " is-active" : ""}" data-picker-scope="post" type="button">当前文章 (${matchingPostMedia.length})</button>`
+              : ""
+          }
+          <button class="media-folder-pill${pickerScope === "common" ? " is-active" : ""}" data-picker-scope="common" type="button">通用目录 common</button>
+          <button class="media-folder-pill${pickerScope === "all" ? " is-active" : ""}" data-picker-scope="all" type="button">全部图片 (${state.media.length})</button>
+        </div>
+        <div class="media-grid">
+          ${
+            items.length
+              ? items
+                  .map(
+                    (m) => `
+                <div class="media-item" style="cursor:pointer;" data-pick-url="${esc(m.url)}" data-pick-alt="${esc(m.original_name)}">
+                  <img src="${esc(m.url)}" alt="${esc(m.original_name)}">
+                  <div class="media-meta">
+                    <div class="media-folder-tag">${esc(m.folder || "common")}</div>
+                    <div class="media-name">${esc(m.original_name)}</div>
+                    <span style="color:var(--a-accent);font-weight:600;">点击选用</span>
+                  </div>
+                </div>`
+                  )
+                  .join("")
+              : `<p style="color:var(--a-muted);grid-column:1/-1;">当前视图暂无图片，可切换筛选或点击右上角「上传新图片」。</p>`
+          }
         </div>
       `;
 
-      document.getElementById("close-picker").onclick = () => (modalRoot.innerHTML = "");
-      document.getElementById("media-picker-modal").onclick = (e) => {
-        if (e.target.id === "media-picker-modal") modalRoot.innerHTML = "";
-      };
-
-      modalRoot.querySelectorAll("[data-picker-scope]").forEach((btn) => {
+      container.querySelectorAll("[data-picker-scope]").forEach((btn) => {
         btn.onclick = () => {
           pickerScope = btn.dataset.pickerScope;
           draw();
         };
       });
 
-      document.getElementById("picker-upload").onchange = async (e) => {
+      container.querySelector("#picker-upload").onchange = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
           const uploaded = await uploadImageFile(file, uploadContext);
-          modalRoot.innerHTML = "";
+          close("picked");
           onPick(uploaded.url, uploaded.original_name);
           toast(`已上传至 /uploads/${uploaded.folder}/ 并选用`);
         } catch (err) {
@@ -2036,11 +2598,11 @@
         }
       };
 
-      modalRoot.querySelectorAll("[data-pick-url]").forEach((el) => {
+      container.querySelectorAll("[data-pick-url]").forEach((el) => {
         el.onclick = () => {
           const url = el.dataset.pickUrl;
           const alt = el.dataset.pickAlt;
-          modalRoot.innerHTML = "";
+          close("picked");
           onPick(url, alt);
         };
       });
@@ -2066,16 +2628,8 @@
     "site:write": "修改主页配置与切换模板",
   };
 
-  function formatDateTime(iso) {
-    if (!iso) return "—";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleString("zh-CN", { hour12: false });
-  }
-
   function showTokenCreatedModal(rawToken, record) {
     const origin = window.location.origin;
-    const modalRoot = document.getElementById("modal-root");
     const cliCmd = `node cli/index.js profile add prod --url ${origin} --token ${rawToken}`;
     const mcpSnippet = JSON.stringify(
       {
@@ -2094,47 +2648,42 @@
       2
     );
 
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop" id="token-created-modal">
-        <div class="modal-box" style="max-width:680px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-            <strong>API Token 已签发：${esc(record.name)}</strong>
-            <button class="btn btn-sm" id="close-token-modal" type="button">关闭</button>
-          </div>
-          <p style="margin:0 0 12px;color:var(--a-danger);font-size:13px;">
-            请立即复制保存以下 Token，关闭此弹窗后服务端将不再展示明文。
-          </p>
+    openModal({
+      title: `API Token 已签发：${record.name}`,
+      size: "md",
+      closedby: "closerequest",
+      bodyHtml: `
+        <p style="margin:0 0 12px;color:var(--a-danger);font-size:13px;">
+          请立即复制保存以下 Token，关闭此弹窗后服务端将不再展示明文。
+        </p>
+        <div class="token-box">
+          <code id="created-token-val">${esc(rawToken)}</code>
+          <button class="btn btn-primary btn-sm" id="copy-raw-token" type="button">复制 Token</button>
+        </div>
+        <div class="field" style="margin-top:14px;">
+          <label>本地 CLI 快速配置命令</label>
           <div class="token-box">
-            <code id="created-token-val">${esc(rawToken)}</code>
-            <button class="btn btn-primary btn-sm" id="copy-raw-token" type="button">复制 Token</button>
-          </div>
-          <div class="field" style="margin-top:14px;">
-            <label>本地 CLI 快速配置命令</label>
-            <div class="token-box">
-              <code>${esc(cliCmd)}</code>
-              <button class="btn btn-sm" id="copy-cli-cmd" type="button">复制</button>
-            </div>
-          </div>
-          <div class="field" style="margin-top:14px;margin-bottom:0;">
-            <label>MCP 客户端环境变量配置示例</label>
-            <pre class="code-pre">${esc(mcpSnippet)}</pre>
+            <code>${esc(cliCmd)}</code>
+            <button class="btn btn-sm" id="copy-cli-cmd" type="button">复制</button>
           </div>
         </div>
-      </div>
-    `;
-
-    document.getElementById("close-token-modal").onclick = () => (modalRoot.innerHTML = "");
-    document.getElementById("token-created-modal").onclick = (e) => {
-      if (e.target.id === "token-created-modal") modalRoot.innerHTML = "";
-    };
-    document.getElementById("copy-raw-token").onclick = async () => {
-      await navigator.clipboard?.writeText(rawToken);
-      toast("已复制 API Token");
-    };
-    document.getElementById("copy-cli-cmd").onclick = async () => {
-      await navigator.clipboard?.writeText(cliCmd);
-      toast("已复制 CLI 配置命令");
-    };
+        <div class="field" style="margin-top:14px;margin-bottom:0;">
+          <label>MCP 客户端环境变量配置示例</label>
+          <pre class="code-pre">${esc(mcpSnippet)}</pre>
+        </div>
+      `,
+      footerHtml: `<button class="btn btn-primary" type="button" data-modal-close>我已保存，关闭</button>`,
+      onMount({ dialog }) {
+        dialog.querySelector("#copy-raw-token").onclick = async () => {
+          await navigator.clipboard?.writeText(rawToken);
+          toast("已复制 API Token");
+        };
+        dialog.querySelector("#copy-cli-cmd").onclick = async () => {
+          await navigator.clipboard?.writeText(cliCmd);
+          toast("已复制 CLI 配置命令");
+        };
+      },
+    });
   }
 
   function renderAccountTab(main) {
@@ -2144,138 +2693,166 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>账号与安全</h1>
-      </div>
-
-      <div class="card">
-        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
-          <div>
-            <h3 style="margin:0 0 4px;">AI Agent API Token 管理</h3>
-            <p style="margin:0;color:var(--a-muted);font-size:13px;">
-              为本地 MCP Server 或 CLI 签发可独立控制权限与吊销的访问令牌，无需在本地保存管理员密码。
-            </p>
-          </div>
-        </div>
-
-        <form id="create-token-form" class="token-form">
-          <div class="grid-2">
-            <div class="field" style="margin:0;">
-              <label>Token 名称 *</label>
-              <input class="input" id="tok-name" required placeholder="例如：MacBook Antigravity">
-            </div>
-            <div class="field" style="margin:0;">
-              <label>有效期</label>
-              <select class="select" id="tok-exp">
-                <option value="">永不过期</option>
-                <option value="30">30 天</option>
-                <option value="90" selected>90 天</option>
-                <option value="365">365 天</option>
-              </select>
-            </div>
-          </div>
-
-          <fieldset class="token-preset-field">
-            <legend>权限预设</legend>
-            <div class="token-preset-options" id="tok-preset">
-              <button class="btn" type="button" value="read" aria-pressed="false">只读</button>
-              <button class="btn" type="button" value="editor" aria-pressed="true">写作与作者配置</button>
-              <button class="btn" type="button" value="admin" aria-pressed="false" title="包含主页、模板和删除权限">全量控制</button>
-              <span class="token-preset-status" id="tok-preset-status" role="status"></span>
-            </div>
-          </fieldset>
-
-          <div class="field" style="margin-top:14px;">
-            <label>授权范围（Scopes）</label>
-            <div class="scope-grid" id="scope-grid">
-              ${allScopes
-                .map((s) => {
-                  const checked = defaultScopes.includes(s) ? " checked" : "";
-                  return `
-                  <label class="scope-chip">
-                    <input type="checkbox" value="${esc(s)}"${checked}>
-                    <span><strong>${esc(s)}</strong><small>${esc(SCOPE_LABELS[s] || s)}</small></span>
-                  </label>`;
-                })
-                .join("")}
-            </div>
-          </div>
-
-          <button class="btn btn-primary" type="submit">生成 API Token</button>
-        </form>
-
-        <div class="table-wrap" style="margin-top:20px;">
-          <table>
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>前缀</th>
-                <th>权限范围</th>
-                <th>最近使用</th>
-                <th>有效期</th>
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                state.tokens.length
-                  ? state.tokens
-                      .map((t) => {
-                        const isRevoked = Boolean(t.revoked_at);
-                        const isExpired =
-                          !isRevoked &&
-                          t.expires_at &&
-                          new Date(t.expires_at).getTime() <= Date.now();
-                        const statusBadge = isRevoked
-                          ? '<span class="badge badge-draft">已吊销</span>'
-                          : isExpired
-                          ? '<span class="badge badge-draft">已过期</span>'
-                          : '<span class="badge badge-pub">有效</span>';
-                        const scopesList = Array.isArray(t.scopes) ? t.scopes : [];
-                        return `
-                        <tr>
-                          <td><strong>${esc(t.name)}</strong></td>
-                          <td><code>${esc(t.token_prefix)}</code></td>
-                          <td><span style="font-size:12px;color:var(--a-muted);">${esc(scopesList.join(", "))}</span></td>
-                          <td style="font-size:12.5px;">${esc(formatDateTime(t.last_used_at))}</td>
-                          <td style="font-size:12.5px;">${t.expires_at ? esc(formatDateTime(t.expires_at)) : "永久"}</td>
-                          <td>${statusBadge}</td>
-                          <td>
-                            ${
-                              isRevoked
-                                ? `<button class="btn btn-sm btn-danger" data-purge-token="${t.id}" type="button">清理记录</button>`
-                                : `<button class="btn btn-sm btn-danger" data-revoke-token="${t.id}" type="button">吊销</button>`
-                            }
-                          </td>
-                        </tr>`;
-                      })
-                      .join("")
-                  : `<tr><td colspan="7" style="color:var(--a-muted);">尚未签发任何 API Token。</td></tr>`
-              }
-            </tbody>
-          </table>
+        <div class="page-header-title">
+          <h1>账号与安全</h1>
+          <p class="page-subtitle">管理 AI Agent API Token 授权及管理员登录凭证。</p>
         </div>
       </div>
 
-      <div class="card" style="max-width:480px;">
-        <h3 style="margin:0 0 14px;">修改管理员账号与密码</h3>
-        <form id="pw-form">
-          <div class="field">
-            <label>新用户名</label>
-            <input class="input" id="acc-user" value="${esc(state.user?.username || "")}" required>
+      <div class="subtabs-bar" role="tablist" aria-label="账号与安全选项">
+        <button class="subtab-btn" role="tab" id="tab-acc-tokens" data-subtab="tokens" type="button" aria-selected="true">API Token 管理 (${state.tokens.length})</button>
+        <button class="subtab-btn" role="tab" id="tab-acc-pw" data-subtab="password" type="button" aria-selected="false">管理员密码</button>
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-acc-tokens" data-subpanel="tokens">
+        <div class="tabpanel-inner">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">签发 AI Agent API Token</h2>
+                <p class="card-desc">为本地 MCP Server 或 CLI 签发可独立控制权限与吊销的访问令牌，无需在本地保存管理员密码。</p>
+              </div>
+            </div>
+
+            <form id="create-token-form" class="token-form">
+              <div class="grid-2">
+                <div class="field" style="margin:0;">
+                  <label for="tok-name">Token 名称 *</label>
+                  <input class="input" id="tok-name" required placeholder="例如：MacBook Antigravity">
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="tok-exp">有效期</label>
+                  <select class="select" id="tok-exp">
+                    <option value="">永不过期</option>
+                    <option value="30">30 天</option>
+                    <option value="90" selected>90 天</option>
+                    <option value="365">365 天</option>
+                  </select>
+                </div>
+              </div>
+
+              <fieldset class="token-preset-field">
+                <legend>权限预设</legend>
+                <div class="token-preset-options" id="tok-preset">
+                  <button class="btn" type="button" value="read" aria-pressed="false">只读</button>
+                  <button class="btn" type="button" value="editor" aria-pressed="true">写作与作者配置</button>
+                  <button class="btn" type="button" value="admin" aria-pressed="false" title="包含主页、模板和删除权限">全量控制</button>
+                  <span class="token-preset-status" id="tok-preset-status" role="status"></span>
+                </div>
+              </fieldset>
+
+              <div class="field" style="margin-top:14px;">
+                <label>授权范围（Scopes）</label>
+                <div class="scope-grid" id="scope-grid">
+                  ${allScopes
+                    .map((s) => {
+                      const checked = defaultScopes.includes(s) ? " checked" : "";
+                      return `
+                      <label class="scope-chip">
+                        <input type="checkbox" value="${esc(s)}"${checked}>
+                        <span><strong>${esc(s)}</strong><small>${esc(SCOPE_LABELS[s] || s)}</small></span>
+                      </label>`;
+                    })
+                    .join("")}
+                </div>
+              </div>
+
+              <button class="btn btn-primary" type="submit">生成 API Token</button>
+            </form>
           </div>
-          <div class="field">
-            <label>当前密码 *</label>
-            <input class="input" id="acc-cur" type="password" required>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">已签发的 Token 列表</h2>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>前缀</th>
+                    <th>权限范围</th>
+                    <th>最近使用</th>
+                    <th>有效期</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    state.tokens.length
+                      ? state.tokens
+                          .map((t) => {
+                            const isRevoked = Boolean(t.revoked_at);
+                            const isExpired =
+                              !isRevoked &&
+                              t.expires_at &&
+                              new Date(t.expires_at).getTime() <= Date.now();
+                            const statusBadge = isRevoked
+                              ? '<span class="badge badge-draft">已吊销</span>'
+                              : isExpired
+                              ? '<span class="badge badge-draft">已过期</span>'
+                              : '<span class="badge badge-pub">有效</span>';
+                            const scopesList = Array.isArray(t.scopes) ? t.scopes : [];
+                            return `
+                            <tr>
+                              <td><strong>${esc(t.name)}</strong></td>
+                              <td><code>${esc(t.token_prefix)}</code></td>
+                              <td><span style="font-size:12px;color:var(--a-muted);">${esc(scopesList.join(", "))}</span></td>
+                              <td style="font-size:12.5px;">${esc(formatDateTime(t.last_used_at))}</td>
+                              <td style="font-size:12.5px;">${t.expires_at ? esc(formatDateTime(t.expires_at)) : "永久"}</td>
+                              <td>${statusBadge}</td>
+                              <td>
+                                ${
+                                  isRevoked
+                                    ? `<button class="btn btn-sm btn-danger" data-purge-token="${t.id}" type="button">清理记录</button>`
+                                    : `<button class="btn btn-sm btn-danger" data-revoke-token="${t.id}" data-token-name="${esc(t.name)}" type="button">吊销</button>`
+                                }
+                              </td>
+                            </tr>`;
+                          })
+                          .join("")
+                      : `<tr><td colspan="7" class="empty-state">尚未签发任何 API Token。</td></tr>`
+                  }
+                </tbody>
+              </table>
+            </div>
           </div>
-          <div class="field">
-            <label>新密码 *（至少 6 位）</label>
-            <input class="input" id="acc-new" type="password" minlength="6" required>
+        </div>
+      </div>
+
+      <div role="tabpanel" aria-labelledby="tab-acc-pw" data-subpanel="password" hidden>
+        <div class="tabpanel-inner">
+          <div class="card" style="max-width:500px;">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">修改管理员账号与密码</h2>
+                <p class="card-desc">更新后当前会话保持有效，其他已登录会话建议重新验证。</p>
+              </div>
+            </div>
+            <form id="pw-form">
+              <div class="field">
+                <label for="acc-user">新用户名</label>
+                <input class="input" id="acc-user" value="${esc(state.user?.username || "")}" required>
+              </div>
+              <div class="field">
+                <label for="acc-cur">当前密码 *</label>
+                <input class="input" id="acc-cur" type="password" required autocomplete="current-password">
+              </div>
+              <div class="field">
+                <label for="acc-new">新密码 *（至少 6 位）</label>
+                <input class="input" id="acc-new" type="password" minlength="6" required autocomplete="new-password">
+              </div>
+              <button class="btn btn-primary" type="submit">更新账号密码</button>
+            </form>
           </div>
-          <button class="btn btn-primary" type="submit">更新账号密码</button>
-        </form>
+        </div>
       </div>
     `;
+
+    bindSubtabs(main, "account");
 
     const presetButtons = Array.from(main.querySelectorAll("#tok-preset button"));
     const presetStatus = document.getElementById("tok-preset-status");
@@ -2333,7 +2910,15 @@
     main.querySelectorAll("[data-revoke-token]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number(btn.dataset.revokeToken);
-        if (!confirm("吊销后使用该 Token 的本地 Agent 将立即无法连接，确认吊销？")) return;
+        const name = btn.dataset.tokenName;
+        const ok = await confirmDialog({
+          title: "吊销 API Token",
+          message: `确认吊销 Token「${name}」吗？`,
+          detail: "吊销后使用该 Token 的本地 CLI 或 MCP Agent 将立即无法连接。",
+          confirmText: "确认吊销",
+          danger: true,
+        });
+        if (!ok) return;
         try {
           await api(`/api/admin/tokens/${id}`, { method: "DELETE" });
           await loadAllAdminData();
@@ -2381,55 +2966,40 @@
 
   /* ===================== 8. Backups Tab ===================== */
 
-  function formatByteSize(bytes) {
-    const n = Number(bytes || 0);
-    if (!Number.isFinite(n) || n <= 0) return "0 B";
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-  }
-
   function showRestoreConfirmModal(sourceLabel, onConfirm) {
-    const modalRoot = document.getElementById("modal-root");
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop" id="restore-confirm-modal">
-        <div class="modal-box" style="max-width:480px;">
-          <h3 style="margin:0 0 8px;color:var(--a-danger);">确认执行全量备份恢复</h3>
-          <p style="margin:0 0 12px;font-size:13.5px;line-height:1.6;">
-            即将从 <strong>${esc(sourceLabel)}</strong> 恢复数据。此操作会<strong>全量覆盖</strong>当前数据库中的文章、分类、设置、媒体记录以及 <code>uploads/</code> 目录中的所有附件（当前的 S3/WebDAV 远程配置将保留）。
-          </p>
-          <p style="margin:0 0 12px;font-size:13px;color:var(--a-muted);">
-            若备份来自旧版数据库结构，系统会在同一恢复事务中自动完成结构迁移并同步附件。
-          </p>
-          <div class="field">
-            <label>请输入确认词 <code>RESTORE</code> 以继续</label>
-            <input class="input" id="restore-confirm-input" autocomplete="off" placeholder="RESTORE">
-          </div>
-          <div style="display:flex;justify-content:flex-end;gap:8px;">
-            <button class="btn" id="restore-cancel-btn" type="button">取消</button>
-            <button class="btn btn-danger" id="restore-go-btn" type="button" disabled>确认恢复</button>
-          </div>
+    openModal({
+      title: "确认执行全量备份恢复",
+      size: "sm",
+      closedby: "closerequest",
+      bodyHtml: `
+        <p style="margin:0 0 12px;font-size:13.5px;line-height:1.65;">
+          即将从 <strong>${esc(sourceLabel)}</strong> 恢复数据。此操作会<strong>全量覆盖</strong>当前数据库中的文章、分类、设置、媒体记录以及 <code>uploads/</code> 目录中的所有附件（当前的 S3/WebDAV 远程配置将保留）。
+        </p>
+        <p style="margin:0 0 14px;font-size:13px;color:var(--a-muted);">
+          若备份来自旧版数据库结构，系统会在同一恢复事务中自动完成结构迁移并同步附件。
+        </p>
+        <div class="field" style="margin:0;">
+          <label for="restore-confirm-input">请输入确认词 <code>RESTORE</code> 以继续</label>
+          <input class="input" id="restore-confirm-input" autocomplete="off" placeholder="RESTORE" autofocus>
         </div>
-      </div>
-    `;
-    const input = document.getElementById("restore-confirm-input");
-    const goBtn = document.getElementById("restore-go-btn");
-    const close = () => {
-      modalRoot.innerHTML = "";
-    };
-    document.getElementById("restore-cancel-btn").onclick = close;
-    document.getElementById("restore-confirm-modal").onclick = (e) => {
-      if (e.target.id === "restore-confirm-modal") close();
-    };
-    input.addEventListener("input", () => {
-      goBtn.disabled = input.value.trim() !== "RESTORE";
+      `,
+      footerHtml: `
+        <button class="btn" type="button" data-modal-close>取消</button>
+        <button class="btn btn-danger" id="restore-go-btn" type="button" disabled>确认恢复</button>
+      `,
+      onMount({ dialog, close }) {
+        const input = dialog.querySelector("#restore-confirm-input");
+        const goBtn = dialog.querySelector("#restore-go-btn");
+        input.addEventListener("input", () => {
+          goBtn.disabled = input.value.trim() !== "RESTORE";
+        });
+        goBtn.addEventListener("click", () => {
+          if (input.value.trim() !== "RESTORE") return;
+          close("confirm");
+          onConfirm();
+        });
+      },
     });
-    goBtn.addEventListener("click", () => {
-      if (input.value.trim() !== "RESTORE") return;
-      close();
-      onConfirm();
-    });
-    input.focus();
   }
 
   function renderBackupsTab(main) {
@@ -2448,7 +3018,10 @@
 
     main.innerHTML = `
       <div class="page-header">
-        <h1>备份与恢复</h1>
+        <div class="page-header-title">
+          <h1>备份与恢复</h1>
+          <p class="page-subtitle">导出完整数据快照、配置 S3 / WebDAV 定时备份及跨版本迁移恢复。</p>
+        </div>
       </div>
       <div id="backups-content">
         <div class="card"><p style="margin:0;color:var(--a-muted);">正在加载备份状态与数据库版本信息…</p></div>
@@ -2523,7 +3096,11 @@
           : `恢复成功（Schema v${res.currentSchemaVersion}，共 ${res.uploadCount} 个附件）`;
       toast(migratedMsg);
       if (!res.sessionValid) {
-        alert(`${migratedMsg}。由于恢复包中的管理员账号或密码与当前不同，请重新登录。`);
+        await alertDialog({
+          title: "恢复完成，请重新登录",
+          message: migratedMsg,
+          lines: ["由于恢复包中的管理员账号或密码与当前不同，当前会话已失效，请重新登录。"],
+        });
         state.user = null;
         renderLogin();
         return;
@@ -2538,258 +3115,287 @@
       const hasRemote = settings.activeProtocol !== "none";
 
       container.innerHTML = `
-        <div class="card">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px;">
-            <div>
-              <h3 style="margin:0 0 6px;">完整备份与数据库版本状态</h3>
-              <p style="margin:0;color:var(--a-muted);font-size:13.5px;">
-                程序版本：<strong>${esc(schema.appVersion)}</strong> ·
-                数据库 Schema 版本：<strong>v${esc(schema.schemaVersion)} / 最新 v${esc(schema.latestSchemaVersion)}</strong>
-                ${settings.secretDecryptError ? ' · <span style="color:var(--a-danger);">远程密钥解密失败（可能已更换 SESSION_SECRET，请重新填写并保存）</span>' : ""}
+        <div class="subtabs-bar" role="tablist" aria-label="备份与恢复模块">
+          <button class="subtab-btn" role="tab" id="tab-bk-overview" data-subtab="overview" type="button" aria-selected="true">备份与恢复</button>
+          <button class="subtab-btn" role="tab" id="tab-bk-storage" data-subtab="storage" type="button" aria-selected="false">远程存储设置</button>
+          <button class="subtab-btn" role="tab" id="tab-bk-history" data-subtab="history" type="button" aria-selected="false">运行与迁移记录</button>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="tab-bk-overview" data-subpanel="overview">
+          <div class="tabpanel-inner">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">完整备份与版本状态</h2>
+                  <p class="card-desc">
+                    程序版本：<strong>${esc(schema.appVersion)}</strong> ·
+                    数据库 Schema：<strong>v${esc(schema.schemaVersion)} / 最新 v${esc(schema.latestSchemaVersion)}</strong>
+                  </p>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                  <button class="btn btn-primary" id="bk-export-btn" type="button"${busy ? " disabled" : ""}>创建并下载备份 (.zip)</button>
+                  <button class="btn" id="bk-upload-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>立即备份并上传至 ${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "远程"}</button>
+                </div>
+              </div>
+              ${settings.secretDecryptError ? '<div class="notice-banner is-danger" style="margin-bottom:12px;">远程密钥解密失败（可能已更换 SESSION_SECRET），请前往「远程存储设置」重新填写并保存。</div>' : ""}
+              <p style="margin:0;color:var(--a-muted);font-size:13px;">
+                备份包包含全部文章、别名、分类、媒体记录、站点设置、账号与 API Token 以及 <code>uploads/</code> 附件文件，不包含当前实例的 S3/WebDAV 密钥。
               </p>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <button class="btn btn-primary" id="bk-export-btn" type="button"${busy ? " disabled" : ""}>创建并下载备份 (.zip)</button>
-              <button class="btn" id="bk-upload-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>立即备份并上传至 ${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "远程"}</button>
-            </div>
-          </div>
-          <p style="margin:12px 0 0;color:var(--a-muted);font-size:12.5px;">
-            备份包包含全部文章、别名、分类、媒体记录、站点设置、账号与 API Token 以及 <code>uploads/</code> 附件文件，不包含当前实例的 S3/WebDAV 密钥。
-          </p>
-        </div>
 
-        <div class="card">
-          <h3 style="margin:0 0 8px;">恢复备份</h3>
-          <p style="margin:0 0 14px;color:var(--a-muted);font-size:13px;">
-            支持直接上传本地 <code>.zip</code> 备份包，或从下方已配置的远程存储一键恢复。支持跨单版本或多版本自动迁移旧版数据库。
-          </p>
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-            <input class="input" id="bk-restore-file" type="file" accept=".zip,application/zip" style="max-width:360px;">
-            <button class="btn btn-danger" id="bk-restore-upload-btn" type="button"${busy ? " disabled" : ""}>上传并恢复备份</button>
-            <span style="font-size:12.5px;color:var(--a-muted);">单文件上限：${esc(maxBackupMb)} MB</span>
-          </div>
-
-          <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--a-line);">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-              <strong>远程备份列表（${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "未启用"}）</strong>
-              <button class="btn btn-sm" id="bk-refresh-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>刷新远程列表</button>
-            </div>
-            ${
-              !hasRemote
-                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">请先在下方配置并启用 S3 或 WebDAV 远程存储。</p>`
-                : remoteError
-                ? `<p style="margin:0;color:var(--a-danger);font-size:13px;">${esc(remoteError)}</p>`
-                : !remoteLoaded
-                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">点击「刷新远程列表」查看远端备份文件。</p>`
-                : remoteItems.length === 0
-                ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">远端暂无 .zip 备份文件。</p>`
-                : `
-                  <div class="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>文件名</th>
-                          <th>大小</th>
-                          <th>修改时间</th>
-                          <th>操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${remoteItems
-                          .map(
-                            (item) => `
-                            <tr>
-                              <td><code>${esc(item.filename)}</code></td>
-                              <td style="font-size:12.5px;">${esc(formatByteSize(item.sizeBytes))}</td>
-                              <td style="font-size:12.5px;">${esc(formatDateTime(item.lastModified))}</td>
-                              <td>
-                                <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                                  <a class="btn btn-sm" href="/api/admin/backups/remote/download?key=${encodeURIComponent(item.remoteKey)}">下载</a>
-                                  <button class="btn btn-sm btn-danger" data-remote-restore="${esc(item.remoteKey)}" data-remote-name="${esc(item.filename)}" type="button"${busy ? " disabled" : ""}>恢复</button>
-                                  <button class="btn btn-sm" data-remote-delete="${esc(item.remoteKey)}" type="button"${busy ? " disabled" : ""}>删除</button>
-                                </div>
-                              </td>
-                            </tr>`
-                          )
-                          .join("")}
-                      </tbody>
-                    </table>
-                  </div>`
-            }
-          </div>
-        </div>
-
-        <div class="card">
-          <h3 style="margin:0 0 12px;">远程存储协议与定时备份设置</h3>
-          <form id="bk-settings-form">
-            <div class="grid-3">
-              <div class="field">
-                <label>启用的远程协议</label>
-                <select class="select" id="bk-protocol">
-                  <option value="none"${settings.activeProtocol === "none" ? " selected" : ""}>不启用</option>
-                  <option value="s3"${settings.activeProtocol === "s3" ? " selected" : ""}>S3 兼容存储 (AWS / R2 / MinIO / OSS)</option>
-                  <option value="webdav"${settings.activeProtocol === "webdav" ? " selected" : ""}>WebDAV (Nextcloud / Alist / 坚果云)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>定时备份间隔（小时）</label>
-                <input class="input" id="bk-sched-hours" type="number" min="1" max="8760" value="${esc(settings.scheduleIntervalHours)}">
-              </div>
-              <div class="field">
-                <label>远程保留份数（0 = 不自动清理）</label>
-                <input class="input" id="bk-retention" type="number" min="0" max="365" value="${esc(settings.retentionCount)}">
-              </div>
-            </div>
-
-            <div id="bk-s3-panel" style="display:${settings.activeProtocol === "s3" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
-              <div class="grid-2">
-                <div class="field">
-                  <label>Endpoint URL *</label>
-                  <input class="input" id="bk-s3-endpoint" value="${esc(settings.s3.endpoint)}" placeholder="https://s3.us-east-1.amazonaws.com">
-                </div>
-                <div class="field">
-                  <label>Region</label>
-                  <input class="input" id="bk-s3-region" value="${esc(settings.s3.region)}" placeholder="us-east-1 或 auto">
-                </div>
-                <div class="field">
-                  <label>Bucket *</label>
-                  <input class="input" id="bk-s3-bucket" value="${esc(settings.s3.bucket)}" placeholder="my-blog-backups">
-                </div>
-                <div class="field">
-                  <label>对象路径前缀 (Prefix)</label>
-                  <input class="input" id="bk-s3-prefix" value="${esc(settings.s3.prefix)}" placeholder="inkframe-backups/">
-                </div>
-                <div class="field">
-                  <label>Access Key ID *</label>
-                  <input class="input" id="bk-s3-ak" value="${esc(settings.s3.accessKeyId)}" autocomplete="off">
-                </div>
-                <div class="field">
-                  <label>Secret Access Key ${settings.s3.hasSecretKey ? "（已加密保存，留空则保留原密钥）" : "*"}</label>
-                  <input class="input" id="bk-s3-secret" type="password" autocomplete="new-password" placeholder="${settings.s3.hasSecretKey ? "••••••••（留空不变）" : "输入 Secret Access Key"}">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">恢复备份</h2>
+                  <p class="card-desc">支持直接上传本地 <code>.zip</code> 备份包，或从已配置的远程存储一键恢复（支持旧版数据库自动迁移）。</p>
                 </div>
               </div>
-              <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
-                <input type="checkbox" id="bk-s3-pathstyle"${settings.s3.forcePathStyle ? " checked" : ""}>
-                使用 Path-Style 寻址（MinIO 或部分自建 S3 服务需勾选）
-              </label>
-            </div>
-
-            <div id="bk-dav-panel" style="display:${settings.activeProtocol === "webdav" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
-              <div class="grid-2">
-                <div class="field">
-                  <label>WebDAV 服务地址 (URL) *</label>
-                  <input class="input" id="bk-dav-url" value="${esc(settings.webdav.url)}" placeholder="https://dav.example.com/dav">
-                </div>
-                <div class="field">
-                  <label>远程存储目录</label>
-                  <input class="input" id="bk-dav-path" value="${esc(settings.webdav.remotePath)}" placeholder="/inkframe-backups">
-                </div>
-                <div class="field">
-                  <label>用户名 *</label>
-                  <input class="input" id="bk-dav-user" value="${esc(settings.webdav.username)}" autocomplete="off">
-                </div>
-                <div class="field">
-                  <label>密码 / 应用专用密码 ${settings.webdav.hasPassword ? "（已加密保存，留空则保留原密码）" : "*"}</label>
-                  <input class="input" id="bk-dav-pass" type="password" autocomplete="new-password" placeholder="${settings.webdav.hasPassword ? "••••••••（留空不变）" : "输入密码"}">
-                </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+                <input class="input" id="bk-restore-file" type="file" accept=".zip,application/zip" style="max-width:360px;">
+                <button class="btn btn-danger" id="bk-restore-upload-btn" type="button"${busy ? " disabled" : ""}>上传并恢复备份</button>
+                <span style="font-size:12.5px;color:var(--a-muted);">单文件上限：${esc(maxBackupMb)} MB</span>
               </div>
-            </div>
 
-            <div style="margin-top:10px;padding-top:14px;border-top:1px solid var(--a-line);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-              <div>
-                <label style="display:inline-flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
-                  <input type="checkbox" id="bk-sched-enabled"${settings.scheduleEnabled ? " checked" : ""}>
-                  启用定时自动备份并上传至当前启用的远程存储
-                </label>
+              <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--a-line);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+                  <strong>远程备份列表（${hasRemote ? esc(settings.activeProtocol.toUpperCase()) : "未启用"}）</strong>
+                  <button class="btn btn-sm" id="bk-refresh-remote-btn" type="button"${busy || !hasRemote ? " disabled" : ""}>刷新远程列表</button>
+                </div>
                 ${
-                  settings.lastScheduledAt
-                    ? `<div style="font-size:12px;color:var(--a-muted);margin-top:4px;">上次定时备份：${esc(formatDateTime(settings.lastScheduledAt))}（${esc(settings.lastScheduledStatus || "未知")}${settings.lastScheduledError ? `：${esc(settings.lastScheduledError)}` : ""}）</div>`
-                    : ""
+                  !hasRemote
+                    ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">请先在「远程存储设置」中配置并启用 S3 或 WebDAV。</p>`
+                    : remoteError
+                    ? `<p style="margin:0;color:var(--a-danger);font-size:13px;">${esc(remoteError)}</p>`
+                    : !remoteLoaded
+                    ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">点击「刷新远程列表」查看远端备份文件。</p>`
+                    : remoteItems.length === 0
+                    ? `<p style="margin:0;color:var(--a-muted);font-size:13px;">远端暂无 .zip 备份文件。</p>`
+                    : `
+                      <div class="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>文件名</th>
+                              <th>大小</th>
+                              <th>修改时间</th>
+                              <th>操作</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            ${remoteItems
+                              .map(
+                                (item) => `
+                                <tr>
+                                  <td><code>${esc(item.filename)}</code></td>
+                                  <td style="font-size:12.5px;">${esc(formatByteSize(item.sizeBytes))}</td>
+                                  <td style="font-size:12.5px;">${esc(formatDateTime(item.lastModified))}</td>
+                                  <td>
+                                    <div class="row-actions">
+                                      <a class="btn btn-sm" href="/api/admin/backups/remote/download?key=${encodeURIComponent(item.remoteKey)}">下载</a>
+                                      <button class="btn btn-sm btn-danger" data-remote-restore="${esc(item.remoteKey)}" data-remote-name="${esc(item.filename)}" type="button"${busy ? " disabled" : ""}>恢复</button>
+                                      <button class="btn btn-sm" data-remote-delete="${esc(item.remoteKey)}" type="button"${busy ? " disabled" : ""}>删除</button>
+                                    </div>
+                                  </td>
+                                </tr>`
+                              )
+                              .join("")}
+                          </tbody>
+                        </table>
+                      </div>`
                 }
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn" id="bk-test-btn" type="button"${busy ? " disabled" : ""}>测试连接</button>
-                <button class="btn btn-primary" id="bk-save-btn" type="submit"${busy ? " disabled" : ""}>保存配置</button>
-              </div>
-            </div>
-          </form>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <h3 style="margin:0 0 12px;">最近备份与恢复记录</h3>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>类型</th>
-                    <th>文件名</th>
-                    <th>版本</th>
-                    <th>状态</th>
-                    <th>时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${
-                    runs.length
-                      ? runs
-                          .map(
-                            (r) => `
-                            <tr>
-                              <td>${esc(KIND_LABELS[r.kind] || r.kind)}<div style="font-size:11.5px;color:var(--a-muted);">${esc(r.protocol)}</div></td>
-                              <td><code style="font-size:12px;">${esc(r.filename || "—")}</code><div style="font-size:11.5px;color:var(--a-muted);">${esc(formatByteSize(r.size_bytes))}</div></td>
-                              <td style="font-size:12.5px;">v${esc(r.schema_version || 0)}</td>
-                              <td>
-                                <span class="badge ${r.status === "succeeded" ? "badge-pub" : "badge-draft"}">${r.status === "succeeded" ? "成功" : "失败"}</span>
-                                ${r.error ? `<div style="font-size:11.5px;color:var(--a-danger);margin-top:2px;">${esc(r.error)}</div>` : ""}
-                              </td>
-                              <td style="font-size:12px;">${esc(formatDateTime(r.created_at))}</td>
-                            </tr>`
-                          )
-                          .join("")
-                      : `<tr><td colspan="5" style="color:var(--a-muted);">暂无记录</td></tr>`
-                  }
-                </tbody>
-              </table>
             </div>
           </div>
+        </div>
 
-          <div class="card">
-            <h3 style="margin:0 0 12px;">数据库结构迁移历史</h3>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>版本</th>
-                    <th>迁移脚本</th>
-                    <th>程序版本</th>
-                    <th>耗时</th>
-                    <th>执行时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${
-                    schema.migrations?.length
-                      ? schema.migrations
-                          .map(
-                            (m) => `
-                            <tr>
-                              <td><strong>v${esc(m.version)}</strong></td>
-                              <td><code>${esc(m.name)}</code></td>
-                              <td style="font-size:12.5px;">${esc(m.app_version)}</td>
-                              <td style="font-size:12.5px;">${esc(m.duration_ms)} ms</td>
-                              <td style="font-size:12px;">${esc(formatDateTime(m.applied_at))}</td>
-                            </tr>`
-                          )
-                          .join("")
-                      : `<tr><td colspan="5" style="color:var(--a-muted);">暂无迁移记录</td></tr>`
-                  }
-                </tbody>
-              </table>
+        <div role="tabpanel" aria-labelledby="tab-bk-storage" data-subpanel="storage" hidden>
+          <div class="tabpanel-inner">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">远程存储协议与定时备份设置</h2>
+                  <p class="card-desc">配置 S3 兼容对象存储或 WebDAV 服务，并按周期自动上传备份包。</p>
+                </div>
+              </div>
+              <form id="bk-settings-form">
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="bk-protocol">启用的远程协议</label>
+                    <select class="select" id="bk-protocol">
+                      <option value="none"${settings.activeProtocol === "none" ? " selected" : ""}>不启用</option>
+                      <option value="s3"${settings.activeProtocol === "s3" ? " selected" : ""}>S3 兼容存储 (AWS / R2 / MinIO / OSS)</option>
+                      <option value="webdav"${settings.activeProtocol === "webdav" ? " selected" : ""}>WebDAV (Nextcloud / Alist / 坚果云)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bk-sched-hours">定时备份间隔（小时）</label>
+                    <input class="input" id="bk-sched-hours" type="number" min="1" max="8760" value="${esc(settings.scheduleIntervalHours)}">
+                  </div>
+                  <div class="field">
+                    <label for="bk-retention">远程保留份数（0 = 不自动清理）</label>
+                    <input class="input" id="bk-retention" type="number" min="0" max="365" value="${esc(settings.retentionCount)}">
+                  </div>
+                </div>
+
+                <div id="bk-s3-panel" style="display:${settings.activeProtocol === "s3" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="bk-s3-endpoint">Endpoint URL *</label>
+                      <input class="input" id="bk-s3-endpoint" value="${esc(settings.s3.endpoint)}" placeholder="https://s3.us-east-1.amazonaws.com">
+                    </div>
+                    <div class="field">
+                      <label for="bk-s3-region">Region</label>
+                      <input class="input" id="bk-s3-region" value="${esc(settings.s3.region)}" placeholder="us-east-1 或 auto">
+                    </div>
+                    <div class="field">
+                      <label for="bk-s3-bucket">Bucket *</label>
+                      <input class="input" id="bk-s3-bucket" value="${esc(settings.s3.bucket)}" placeholder="my-blog-backups">
+                    </div>
+                    <div class="field">
+                      <label for="bk-s3-prefix">对象路径前缀 (Prefix)</label>
+                      <input class="input" id="bk-s3-prefix" value="${esc(settings.s3.prefix)}" placeholder="inkframe-backups/">
+                    </div>
+                    <div class="field">
+                      <label for="bk-s3-ak">Access Key ID *</label>
+                      <input class="input" id="bk-s3-ak" value="${esc(settings.s3.accessKeyId)}" autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="bk-s3-secret">Secret Access Key ${settings.s3.hasSecretKey ? "（已加密保存，留空则保留原密钥）" : "*"}</label>
+                      <input class="input" id="bk-s3-secret" type="password" autocomplete="new-password" placeholder="${settings.s3.hasSecretKey ? "••••••••（留空不变）" : "输入 Secret Access Key"}">
+                    </div>
+                  </div>
+                  <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+                    <input type="checkbox" id="bk-s3-pathstyle"${settings.s3.forcePathStyle ? " checked" : ""}>
+                    使用 Path-Style 寻址（MinIO 或部分自建 S3 服务需勾选）
+                  </label>
+                </div>
+
+                <div id="bk-dav-panel" style="display:${settings.activeProtocol === "webdav" ? "" : "none"};margin-top:8px;padding-top:14px;border-top:1px solid var(--a-line);">
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="bk-dav-url">WebDAV 服务地址 (URL) *</label>
+                      <input class="input" id="bk-dav-url" value="${esc(settings.webdav.url)}" placeholder="https://dav.example.com/dav">
+                    </div>
+                    <div class="field">
+                      <label for="bk-dav-path">远程存储目录</label>
+                      <input class="input" id="bk-dav-path" value="${esc(settings.webdav.remotePath)}" placeholder="/inkframe-backups">
+                    </div>
+                    <div class="field">
+                      <label for="bk-dav-user">用户名 *</label>
+                      <input class="input" id="bk-dav-user" value="${esc(settings.webdav.username)}" autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="bk-dav-pass">密码 / 应用专用密码 ${settings.webdav.hasPassword ? "（已加密保存，留空则保留原密码）" : "*"}</label>
+                      <input class="input" id="bk-dav-pass" type="password" autocomplete="new-password" placeholder="${settings.webdav.hasPassword ? "••••••••（留空不变）" : "输入密码"}">
+                    </div>
+                  </div>
+                </div>
+
+                <div style="margin-top:10px;padding-top:14px;border-top:1px solid var(--a-line);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+                  <div>
+                    <label style="display:inline-flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+                      <input type="checkbox" id="bk-sched-enabled"${settings.scheduleEnabled ? " checked" : ""}>
+                      启用定时自动备份并上传至当前启用的远程存储
+                    </label>
+                    ${
+                      settings.lastScheduledAt
+                        ? `<div style="font-size:12px;color:var(--a-muted);margin-top:4px;">上次定时备份：${esc(formatDateTime(settings.lastScheduledAt))}（${esc(settings.lastScheduledStatus || "未知")}${settings.lastScheduledError ? `：${esc(settings.lastScheduledError)}` : ""}）</div>`
+                        : ""
+                    }
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button class="btn" id="bk-test-btn" type="button"${busy ? " disabled" : ""}>测试连接</button>
+                    <button class="btn btn-primary" id="bk-save-btn" type="submit"${busy ? " disabled" : ""}>保存配置</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="tab-bk-history" data-subpanel="history" hidden>
+          <div class="tabpanel-inner">
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">最近备份与恢复记录</h2></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>类型</th>
+                      <th>文件名</th>
+                      <th>版本</th>
+                      <th>状态</th>
+                      <th>时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${
+                      runs.length
+                        ? runs
+                            .map(
+                              (r) => `
+                              <tr>
+                                <td>${esc(KIND_LABELS[r.kind] || r.kind)}<div style="font-size:11.5px;color:var(--a-muted);">${esc(r.protocol)}</div></td>
+                                <td><code style="font-size:12px;">${esc(r.filename || "—")}</code><div style="font-size:11.5px;color:var(--a-muted);">${esc(formatByteSize(r.size_bytes))}</div></td>
+                                <td style="font-size:12.5px;">v${esc(r.schema_version || 0)}</td>
+                                <td>
+                                  <span class="badge ${r.status === "succeeded" ? "badge-pub" : "badge-danger"}">${r.status === "succeeded" ? "成功" : "失败"}</span>
+                                  ${r.error ? `<div style="font-size:11.5px;color:var(--a-danger);margin-top:2px;">${esc(r.error)}</div>` : ""}
+                                </td>
+                                <td style="font-size:12px;">${esc(formatDateTime(r.created_at))}</td>
+                              </tr>`
+                            )
+                            .join("")
+                        : `<tr><td colspan="5" class="empty-state">暂无记录</td></tr>`
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">数据库结构迁移历史</h2></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>版本</th>
+                      <th>迁移脚本</th>
+                      <th>程序版本</th>
+                      <th>耗时</th>
+                      <th>执行时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${
+                      schema.migrations?.length
+                        ? schema.migrations
+                            .map(
+                              (m) => `
+                              <tr>
+                                <td><strong>v${esc(m.version)}</strong></td>
+                                <td><code>${esc(m.name)}</code></td>
+                                <td style="font-size:12.5px;">${esc(m.app_version)}</td>
+                                <td style="font-size:12.5px;">${esc(m.duration_ms)} ms</td>
+                                <td style="font-size:12px;">${esc(formatDateTime(m.applied_at))}</td>
+                              </tr>`
+                            )
+                            .join("")
+                        : `<tr><td colspan="5" class="empty-state">暂无迁移记录</td></tr>`
+                    }
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
       `;
+
+      bindSubtabs(container, "backups");
 
       document.getElementById("bk-protocol").addEventListener("change", (e) => {
         toggleProtocolPanels(e.target.value);
@@ -2915,7 +3521,13 @@
       container.querySelectorAll("[data-remote-delete]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const key = btn.dataset.remoteDelete;
-          if (!confirm(`确认从远程存储删除备份 ${key}？`)) return;
+          const ok = await confirmDialog({
+            title: "删除远程备份",
+            message: `确认从远程存储删除备份 ${key} 吗？`,
+            confirmText: "确认删除",
+            danger: true,
+          });
+          if (!ok) return;
           busy = true;
           draw();
           try {
@@ -2991,6 +3603,218 @@
       .catch((err) => {
         container.innerHTML = `<div class="card"><p style="margin:0;color:var(--a-danger);">加载备份状态失败：${esc(err.message)}</p></div>`;
       });
+  }
+
+  /* ===================== 9. System Updates Tab ===================== */
+
+  function renderUpdatesTab(main) {
+    const url = "/api/admin/updates";
+    const phases = {
+      queued: "等待处理",
+      preparing: "准备镜像",
+      awaiting_confirmation: "等待迁移风险确认",
+      maintenance: "进入维护",
+      backup: "备份中",
+      switching: "切换镜像",
+      verifying: "验证新版",
+      succeeded: "升级成功",
+      failed: "升级已取消",
+      rolling_back: "正在回滚",
+      rolled_back: "已回滚",
+      recovery_required: "恢复失败，需要管理员处理",
+    };
+    const finalPhases = new Set(["succeeded", "failed", "rolled_back", "recovery_required"]);
+    let requestId;
+
+    main.innerHTML = `
+      <div class="page-header">
+        <div class="page-header-title">
+          <h1>系统更新</h1>
+          <p class="page-subtitle">检查应用镜像新版本、配置自动检测并执行安全升级与回滚。</p>
+        </div>
+      </div>
+      <div id="updates-body">
+        <div class="card">
+          <p id="updates-status" role="status" style="margin:0;color:var(--a-muted);">正在读取更新状态…</p>
+        </div>
+      </div>
+    `;
+
+    const bodyEl = main.querySelector("#updates-body");
+    let tracking = false;
+    let busy = false;
+    let current;
+
+    function show(data) {
+      current = data;
+      if (!data.enabled) {
+        bodyEl.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">自动更新状态</h2>
+                <p class="card-desc">当前运行环境未启用 Docker Compose 更新器组件。</p>
+              </div>
+              <span class="badge badge-draft">未启用</span>
+            </div>
+            <p id="updates-status" role="status" style="margin:0;color:var(--a-muted);">更新组件未启用。若使用 Docker Compose 部署，请参照部署文档启用 updater 服务。</p>
+          </div>
+        `;
+        return;
+      }
+
+      const job = data.job;
+      const active = data.busy || Boolean(job && !finalPhases.has(job.phase) && job.phase !== "awaiting_confirmation");
+      const blocked = active || job?.phase === "recovery_required";
+      const release = data.release;
+      const needsConfirm = job?.phase === "awaiting_confirmation" && job.digest === release?.digest && job.baseline === release.baseline;
+      const canDeploy = release?.deployable && !needsConfirm;
+
+      const phaseBadgeClass = job?.phase === "succeeded"
+        ? "badge-pub"
+        : job?.phase === "recovery_required" || job?.phase === "failed"
+        ? "badge-danger"
+        : job
+        ? "badge-feat"
+        : "badge-draft";
+
+      bodyEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">版本与运行状态</h2>
+              <p class="card-desc" id="updates-status" role="status">
+                ${data.checkedAt ? `最近检查：${esc(formatDateTime(data.checkedAt))}` : "尚未记录检查时间"}
+              </p>
+            </div>
+            ${job ? `<span class="badge ${phaseBadgeClass}">${esc(phases[job.phase] || job.phase)}</span>` : ""}
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat-tile">
+              <span class="stat-tile-label">当前版本</span>
+              <span class="stat-tile-value">${esc(data.currentVersion || "未知")}</span>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-tile-label">可用新版本</span>
+              <span class="stat-tile-value">${release ? esc(release.version) : "已是最新"}</span>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-tile-label">镜像状态</span>
+              <span class="stat-tile-value" style="font-size:14px;">${release ? `${data.prefetched ? "已预拉取" : "待拉取"} · ${release.deployable ? "支持当前平台" : "当前平台不可部署"}` : "无待部署镜像"}</span>
+            </div>
+          </div>
+
+          ${data.checkError ? `<div class="notice-banner is-danger" style="margin-bottom:12px;">检查更新出错：${esc(data.checkError)}</div>` : ""}
+          ${job ? `<div class="notice-banner${job.error || job.recoveryError ? " is-danger" : ""}" style="margin-bottom:14px;">升级任务 <strong>${esc(job.version)}</strong>：${esc(phases[job.phase] || job.phase)}${job.error ? ` — ${esc(job.error)}` : ""}${job.recoveryError ? ` — ${esc(job.recoveryError)}` : ""}</div>` : ""}
+
+          <div id="updates-controls" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding-top:12px;border-top:1px solid var(--a-line);">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+              <input type="checkbox" id="scheduled-check" ${data.scheduledCheckEnabled ? "checked" : ""}${blocked ? " disabled" : ""}>
+              定期检查更新（每 ${esc(data.intervalMinutes)} 分钟）
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn" type="button" id="manual-check"${blocked ? " disabled" : ""}>立即检查更新</button>
+              ${needsConfirm ? `<button class="btn btn-primary" type="button" id="confirm-update">确认迁移风险并升级</button>` : ""}
+              ${canDeploy ? `<button class="btn btn-primary" type="button" id="deploy-update"${blocked ? " disabled" : ""}>升级到 ${esc(release.version)}</button>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+
+      const controls = bodyEl.querySelector("#updates-controls");
+      controls.querySelector("#scheduled-check").onchange = (event) => act(async () => {
+        await api(url + "/settings", { method: "PUT", body: { scheduledCheckEnabled: event.target.checked } });
+        await refresh();
+      });
+
+      controls.querySelector("#manual-check").onclick = () => act(async () => show(await api(url + "/check", { method: "POST" })));
+
+      const deploy = controls.querySelector("#deploy-update");
+      if (deploy) {
+        deploy.onclick = async () => {
+          const ok = await confirmDialog({
+            title: `升级到 ${release.version}`,
+            message: `确定开始升级到版本 ${release.version} 吗？`,
+            detail: "系统将先备份数据库与上传文件再切换镜像，升级期间网站会短暂不可用。",
+            confirmText: "开始升级",
+          });
+          if (!ok) return;
+          act(async () => {
+            requestId ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            await api(url + "/deploy", {
+              method: "POST",
+              body: { version: release.version, digest: release.digest, baseline: release.baseline, requestId },
+            });
+            requestId = null;
+            tracking = true;
+            await refresh();
+          });
+        };
+      }
+
+      const confirmUpgrade = controls.querySelector("#confirm-update");
+      if (confirmUpgrade) {
+        confirmUpgrade.onclick = async () => {
+          const risk = job.compatibility === "incompatible"
+            ? "此版本的数据库变更与旧版不兼容。"
+            : "此版本的数据库回滚兼容性未知。";
+          const ok = await confirmDialog({
+            title: "确认数据库迁移风险",
+            message: risk,
+            detail: "如果升级失败，系统将从升级前创建的备份同时恢复数据库和上传文件。确认继续升级？",
+            confirmText: "已知晓风险，继续升级",
+            danger: true,
+          });
+          if (!ok) return;
+          act(async () => {
+            await api(url + "/deploy", {
+              method: "POST",
+              body: {
+                version: job.version,
+                digest: job.digest,
+                baseline: job.baseline,
+                requestId: job.requestId,
+                acknowledgeRisk: true,
+              },
+            });
+            tracking = true;
+            await refresh();
+          });
+        };
+      }
+
+      tracking = active;
+      if (tracking) setTimeout(() => { if (main.isConnected && !busy) refresh(); }, 2500);
+    }
+
+    async function refresh() {
+      try {
+        show(await api(url));
+      } catch (error) {
+        const statusEl = bodyEl.querySelector("#updates-status");
+        if (statusEl) {
+          statusEl.textContent = tracking ? "更新期间暂时无法连接，正在重试…" : error.message;
+        }
+        if (tracking) setTimeout(() => { if (main.isConnected) refresh(); }, 2500);
+      }
+    }
+
+    async function act(action) {
+      if (busy) return;
+      busy = true;
+      bodyEl.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
+      try {
+        await action();
+      } catch (error) {
+        if (current && !tracking) show(current);
+        toast(error.message);
+      } finally {
+        busy = false;
+      }
+    }
+
+    refresh();
   }
 
   /* ========================= Bootstrap ========================= */

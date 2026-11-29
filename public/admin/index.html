@@ -1,20 +1,35 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="warm-paper">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>管理后台 — 个人博客系统</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/admin/admin.css">
+  <link rel="icon" href="/favicon.svg?v={{ASSET_VERSION}}" type="image/svg+xml">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("fn_admin_theme");
+        var valid = ["warm-paper", "pine-mist", "celadon-slate", "mono-paper", "warm-dusk"];
+        if (t && valid.indexOf(t) !== -1) {
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.colorScheme = t === "warm-dusk" ? "dark" : "light";
+        } else {
+          document.documentElement.style.colorScheme = "light";
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/admin/admin.css?v={{ASSET_VERSION}}">
 </head>
 <body>
   <div id="admin-root"></div>
   <div class="toast" id="admin-toast" role="status" aria-live="polite"></div>
 
-  <script src="/vendor/marked.js"></script>
-  <script src="/vendor/turndown.js"></script>
-  <script src="/vendor/purify.js"></script>
-  <script src="/admin/editor-markdown.js"></script>
-  <script src="/admin/admin.js" defer></script>
+  <script src="/vendor/marked.js?v={{ASSET_VERSION}}"></script>
+  <script src="/vendor/turndown.js?v={{ASSET_VERSION}}"></script>
+  <script src="/vendor/purify.js?v={{ASSET_VERSION}}"></script>
+  <script src="/admin/editor-markdown.js?v={{ASSET_VERSION}}"></script>
+  <script src="/admin/admin.js?v={{ASSET_VERSION}}" defer></script>
 </body>
 </html>
