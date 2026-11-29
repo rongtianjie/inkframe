@@ -67,5 +67,8 @@ jobs:
           tags: |
             johnnyrong/inkframe-updater:latest
             johnnyrong/inkframe-updater:${{ github.ref_name }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
           cache-from: type=gha,scope=updater
           cache-to: type=gha,mode=max,scope=updater

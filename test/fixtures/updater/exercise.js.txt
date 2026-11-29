@@ -6,17 +6,27 @@ const { createJobs } = require("/usr/local/share/inkframe-updater/updater/jobs")
 const { atomicWrite, openState } = require("/usr/local/share/inkframe-updater/updater/state");
 
 async function run() {
-  const [imageRepository, healthy, broken] = process.argv.slice(2);
+  const [imageRepository, updaterImageRepository, healthy, broken, updaterNew] = process.argv.slice(2);
   const { UPDATE_DEPLOY_DIR: directory, UPDATE_COMPOSE_PROJECT: project, POSTGRES_DB: database, POSTGRES_USER: user } = process.env;
-  const docker = createDocker({ directory, project, database, user, imageRepository });
+  const docker = createDocker({ directory, project, database, user, imageRepository, updaterImageRepository });
   const baseline = await docker.inspectDeployment();
+  assert.equal(baseline.updaterVersion, "v1.0.0");
   const uploads = "/uploads";
-  const resolve = (version, digest) => ({ version, digest, deployable: true });
+  const resolve = (version, digest, updaterDigest = baseline.updaterDigest, appUpdateNeeded = true) => ({
+    version,
+    digest,
+    updaterDigest,
+    deployable: true,
+    appDeployable: true,
+    updaterDeployable: true,
+    appUpdateNeeded,
+    updaterUpdateNeeded: updaterDigest !== baseline.updaterDigest,
+  });
   let release = resolve("v1.0.1", healthy);
   let maintenanceStarted;
   const maintenanceDurations = [];
   const jobs = createJobs({
-    docker, imageRepository, findRelease: async () => release, intervalMinutes: 1,
+    docker, imageRepository, updaterImageRepository, findRelease: async () => release, intervalMinutes: 1,
     store: openState("/state/exercise.json"),
     backups: createBackupStore({ directory: "/backups", uploads, database, user, docker }),
     async maintenance(enabled) {
@@ -51,7 +61,39 @@ async function run() {
   assert.equal(fallback.job.phase, "rolled_back", JSON.stringify(fallback.job));
   assert.equal(fallback.currentVersion, "v1.0.1");
   assert.equal((await docker.inspectDeployment()).postgresId, baseline.postgresId);
-  console.log("Verified scheduled prefetch, app-only upgrade and rollback after data mutation");
+
+  // Trigger real updater self-update via transient relay container against /state/updates.json
+  const afterRollback = await docker.inspectDeployment();
+  const selfRelease = {
+    version: "v1.0.1",
+    digest: afterRollback.appDigest,
+    updaterDigest: updaterNew,
+    deployable: true,
+    appDeployable: true,
+    updaterDeployable: true,
+    appUpdateNeeded: false,
+    updaterUpdateNeeded: true,
+  };
+  const liveJobs = createJobs({
+    docker, imageRepository, updaterImageRepository, findRelease: async () => selfRelease, intervalMinutes: 1,
+    store: openState("/state/updates.json"),
+    backups: createBackupStore({ directory: "/backups", uploads, database, user, docker }),
+    async maintenance() {},
+  });
+  await liveJobs.check({ prefetch: false });
+  await liveJobs.submitUpgrade({
+    version: selfRelease.version,
+    digest: selfRelease.digest,
+    updaterDigest: selfRelease.updaterDigest,
+    baseline: afterRollback.imageId,
+    updaterBaseline: afterRollback.updaterImageId,
+    requestId: "relay-self-update",
+  });
+  await liveJobs.waitForIdle();
+  const relayStatus = await liveJobs.getStatus();
+  assert.equal(relayStatus.job.phase, "self_updating", JSON.stringify(relayStatus.job));
+
+  console.log("Verified scheduled prefetch, app-only upgrade, rollback after data mutation, and initiated real relay self-update");
   console.log(`Fixture maintenance windows: upgrade ${maintenanceDurations[0].toFixed(1)}s, rollback ${maintenanceDurations[1].toFixed(1)}s`);
 }
 

@@ -1,10 +1,10 @@
 const http = require("node:http");
 const { timingSafeEqual } = require("node:crypto");
 const { createDocker } = require("./docker");
-const { createJobs } = require("./jobs");
+const { createJobs, runRelay } = require("./jobs");
 const { createBackupStore } = require("./backup");
 const { atomicWrite, durableUnlink, openState } = require("./state");
-const { findRelease } = require("./releases");
+const { findRelease, repository, updaterRepository } = require("./releases");
 
 const port = 3579;
 const marker = "/control/maintenance";
@@ -36,6 +36,9 @@ function createServer(jobs, token, configureSchedule) {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     }
+    if (req.method === "GET" && req.url === "/health") {
+      return reply(200, { ok: true });
+    }
     if (!authorize(req.headers.authorization, token)) return reply(401, { error: "更新器认证失败" });
     try {
       switch (`${req.method} ${req.url}`) {
@@ -51,6 +54,10 @@ function createServer(jobs, token, configureSchedule) {
           return reply(200, await jobs.getStatus());
         case "POST /deploy":
           return reply(202, await jobs.submitUpgrade(await readJson(req)));
+        case "POST /relay-complete": {
+          const { jobId } = await readJson(req);
+          return reply(202, await jobs.completeSelfUpdate(jobId));
+        }
         case "POST /recover":
           if (req.socket.remoteAddress !== "::ffff:127.0.0.1" && req.socket.remoteAddress !== "127.0.0.1") {
             return reply(403, { error: "请从更新容器内重试恢复" });
@@ -77,13 +84,56 @@ async function start(env = process.env) {
     console.log("已提交恢复任务");
     return;
   }
+  const imageRepository = env.UPDATE_IMAGE_REPOSITORY || repository;
+  const updaterImageRepository = env.UPDATE_UPDATER_REPOSITORY || updaterRepository;
+  if (process.argv[2] === "relay") {
+    const jobId = process.argv[3];
+    if (!jobId) throw new Error("缺少接力任务 ID");
+    if (!env.UPDATE_INTERNAL_TOKEN || env.UPDATE_INTERNAL_TOKEN.length < 32) throw new Error("更新器设置无效");
+    const docker = createDocker({
+      directory: env.UPDATE_DEPLOY_DIR,
+      project: env.UPDATE_COMPOSE_PROJECT,
+      database: env.POSTGRES_DB,
+      user: env.POSTGRES_USER,
+      imageRepository,
+      updaterImageRepository,
+    });
+    const store = openState("/state/updates.json");
+    await runRelay({
+      store,
+      docker,
+      jobId,
+      updaterImageRepository,
+      async notifyComplete(id) {
+        const response = await fetch(`http://updater:${port}/relay-complete`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${env.UPDATE_INTERNAL_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ jobId: id }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({}));
+          throw new Error(payload.error || `交接新更新器失败 (HTTP ${response.status})`);
+        }
+      },
+    });
+    return;
+  }
+
   const intervalMinutes = Number(env.UPDATE_CHECK_INTERVAL_MINUTES || 360);
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440 * 7 ||
       !env.UPDATE_INTERNAL_TOKEN || env.UPDATE_INTERNAL_TOKEN.length < 32) throw new Error("更新器设置无效");
-  const docker = createDocker({ directory: env.UPDATE_DEPLOY_DIR, project: env.UPDATE_COMPOSE_PROJECT, database: env.POSTGRES_DB, user: env.POSTGRES_USER });
+  const docker = createDocker({
+    directory: env.UPDATE_DEPLOY_DIR,
+    project: env.UPDATE_COMPOSE_PROJECT,
+    database: env.POSTGRES_DB,
+    user: env.POSTGRES_USER,
+    imageRepository,
+    updaterImageRepository,
+  });
   const store = openState("/state/updates.json");
   const jobs = createJobs({
-    store, docker, findRelease, intervalMinutes,
+    store, docker, findRelease, intervalMinutes, imageRepository, updaterImageRepository,
     backups: createBackupStore({ directory: "/backups", uploads: "/uploads", database: env.POSTGRES_DB, user: env.POSTGRES_USER, docker }),
     async maintenance(enabled) {
       if (enabled) await atomicWrite(marker, "maintenance\n");

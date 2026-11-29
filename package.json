@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js src/config.js src/db/pool.js src/db/migrate.js src/db/seed.js src/middleware/auth.js src/routes/auth.js src/routes/public.js src/routes/tokens.js src/routes/admin.js src/routes/backup.js src/routes/pages.js src/services/backupService.js src/services/backupScheduler.js src/utils/crypto.js src/utils/markdown.js src/utils/media.js src/utils/password.js src/utils/templates.js src/utils/storage/index.js src/utils/storage/s3.js src/utils/storage/webdav.js public/admin/admin.js cli/index.js cli/mcp.js cli/lib/config.js cli/lib/client.js cli/lib/markdown.js cli/lib/operations.js"
+    "check": "node --check src/server.js src/config.js src/db/pool.js src/db/migrate.js src/db/seed.js src/middleware/auth.js src/routes/auth.js src/routes/public.js src/routes/tokens.js src/routes/admin.js src/routes/backup.js src/routes/pages.js src/services/backupService.js src/services/backupScheduler.js src/utils/crypto.js src/utils/markdown.js src/utils/media.js src/utils/password.js src/utils/templates.js src/utils/storage/index.js src/utils/storage/s3.js src/utils/storage/webdav.js public/admin/admin.js cli/index.js cli/mcp.js cli/lib/config.js cli/lib/client.js cli/lib/markdown.js cli/lib/operations.js updater/backup.js updater/docker.js updater/jobs.js updater/releases.js updater/server.js updater/state.js"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",

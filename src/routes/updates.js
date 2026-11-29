@@ -34,8 +34,8 @@ function createUpdatesRouter({ origin, request }) {
   router.put("/updates/settings", proxy("PUT", "/settings", ({ scheduledCheckEnabled }) =>
     typeof scheduledCheckEnabled === "boolean" ? { scheduledCheckEnabled } : null));
   router.post("/updates/check", proxy("POST", "/check"));
-  router.post("/updates/deploy", proxy("POST", "/deploy", ({ version, digest, baseline, acknowledgeRisk, requestId }) =>
-    ({ version, digest, baseline, acknowledgeRisk, requestId })));
+  router.post("/updates/deploy", proxy("POST", "/deploy", ({ version, digest, updaterDigest, baseline, updaterBaseline, acknowledgeRisk, requestId }) =>
+    ({ version, digest, updaterDigest, baseline, updaterBaseline, acknowledgeRisk, requestId })));
   return router;
 }
 

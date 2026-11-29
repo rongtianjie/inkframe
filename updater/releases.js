@@ -1,4 +1,5 @@
 const repository = "docker.io/johnnyrong/inkframe";
+const updaterRepository = "docker.io/johnnyrong/inkframe-updater";
 const hubTags = new URL("https://hub.docker.com/v2/repositories/johnnyrong/inkframe/tags/");
 const stableVersion = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const imageDigest = /^sha256:[a-f0-9]{64}$/;
@@ -24,14 +25,14 @@ function releaseFromTags(tags, currentVersion, platform) {
   return { version: tag.name, digest: tag.digest ?? null, publishedAt: tag.last_updated ?? null, deployable };
 }
 
-async function resolveRegistryTag(release, platform, request = fetch) {
+async function resolveRegistryTag(release, platform, request = fetch, repoPath = "johnnyrong/inkframe") {
   const auth = new URL("https://auth.docker.io/token");
-  auth.search = new URLSearchParams({ service: "registry.docker.io", scope: "repository:johnnyrong/inkframe:pull" });
+  auth.search = new URLSearchParams({ service: "registry.docker.io", scope: `repository:${repoPath}:pull` });
   const options = { signal: AbortSignal.timeout(15000), redirect: "error" };
   const authResponse = await request(auth, options);
   if (!authResponse.ok) throw new Error("无法获取镜像仓库访问令牌");
   const { token } = await authResponse.json();
-  const response = await request(new URL("/v2/johnnyrong/inkframe/manifests/" + release.version, "https://registry-1.docker.io"), {
+  const response = await request(new URL(`/v2/${repoPath}/manifests/${release.version}`, "https://registry-1.docker.io"), {
     ...options,
     signal: AbortSignal.timeout(15000),
     headers: {
@@ -46,11 +47,37 @@ async function resolveRegistryTag(release, platform, request = fetch) {
   const [os, architecture] = platform.split("/");
   const deployable = Array.isArray(manifest.manifests)
     ? manifest.manifests.some((entry) => entry.platform?.os === os && entry.platform?.architecture === architecture)
-    : release.deployable && release.digest === digest;
+    : release.deployable && (!release.digest || release.digest === digest);
   return { ...release, digest, deployable };
 }
 
-async function findRelease({ currentVersion, platform, fetchPage = fetch, resolveTag = resolveRegistryTag }) {
+async function resolveUpdaterCandidate(release, platform, { resolveTag, resolveUpdaterTag }) {
+  if (resolveUpdaterTag) return resolveUpdaterTag(release, platform);
+  if (resolveTag !== resolveRegistryTag) {
+    return { version: release.version, digest: release.digest, deployable: release.deployable };
+  }
+  try {
+    return await resolveRegistryTag(
+      { version: release.version, digest: null, deployable: true },
+      platform,
+      fetch,
+      "johnnyrong/inkframe-updater"
+    );
+  } catch {
+    return { version: release.version, digest: null, deployable: false };
+  }
+}
+
+async function findRelease({
+  currentVersion,
+  updaterVersion,
+  currentAppDigest,
+  currentUpdaterDigest,
+  platform,
+  fetchPage = fetch,
+  resolveTag = resolveRegistryTag,
+  resolveUpdaterTag,
+}) {
   if (!stableVersion.test(currentVersion)) throw new Error("无法识别当前运行版本");
   let url = new URL("?page_size=100", hubTags);
   const visited = new Set();
@@ -68,8 +95,60 @@ async function findRelease({ currentVersion, platform, fetchPage = fetch, resolv
     tags.push(...page.results);
     url = page.next ? new URL(page.next, url) : null;
   }
-  const release = releaseFromTags(tags, currentVersion, platform);
-  return release ? resolveTag(release, platform) : null;
+
+  let release = releaseFromTags(tags, currentVersion, platform);
+  let isAlignment = false;
+  if (!release && (updaterVersion !== undefined || currentUpdaterDigest !== undefined)) {
+    const updaterBehindVersion = stableVersion.test(updaterVersion) && compareVersions(updaterVersion, currentVersion) < 0;
+    const updaterUnknownVersion = !stableVersion.test(updaterVersion);
+    if (updaterBehindVersion || (updaterUnknownVersion && currentUpdaterDigest)) {
+      const currentTag = tags.find((entry) => entry.name === currentVersion);
+      release = {
+        version: currentVersion,
+        digest: currentAppDigest || currentTag?.digest || null,
+        publishedAt: currentTag?.last_updated ?? null,
+        deployable: true,
+      };
+      isAlignment = true;
+    }
+  }
+  if (!release) return null;
+
+  const appResolved = isAlignment && imageDigest.test(currentAppDigest)
+    ? { ...release, digest: currentAppDigest, deployable: true }
+    : await resolveTag(release, platform);
+
+  const updaterResolved = await resolveUpdaterCandidate(
+    { version: release.version, digest: appResolved?.digest ?? null, deployable: Boolean(appResolved?.deployable) },
+    platform,
+    { resolveTag, resolveUpdaterTag }
+  );
+
+  const updaterDigest = imageDigest.test(updaterResolved?.digest) ? updaterResolved.digest : null;
+  if (isAlignment) {
+    const updaterBehindVersion = stableVersion.test(updaterVersion) && compareVersions(updaterVersion, currentVersion) < 0;
+    const alreadyAligned = stableVersion.test(updaterVersion)
+      ? compareVersions(updaterVersion, currentVersion) >= 0
+      : !updaterDigest || (Boolean(currentUpdaterDigest) && updaterDigest === currentUpdaterDigest);
+    if (!updaterBehindVersion && alreadyAligned) return null;
+  }
+
+  const appDeployable = Boolean(appResolved?.deployable && imageDigest.test(appResolved?.digest));
+  const updaterDeployable = Boolean(updaterResolved?.deployable && updaterDigest);
+  const appUpdateNeeded = !isAlignment && compareVersions(release.version, currentVersion) > 0;
+  const updaterUpdateNeeded = updaterDigest ? updaterDigest !== currentUpdaterDigest : true;
+
+  return {
+    version: release.version,
+    digest: appResolved?.digest ?? null,
+    updaterDigest,
+    publishedAt: appResolved?.publishedAt ?? release.publishedAt ?? null,
+    deployable: appDeployable && updaterDeployable,
+    appDeployable,
+    updaterDeployable,
+    appUpdateNeeded,
+    updaterUpdateNeeded,
+  };
 }
 
 function migrationCompatibility(labels, baseline) {
@@ -81,4 +160,14 @@ function migrationCompatibility(labels, baseline) {
   return "unknown";
 }
 
-module.exports = { repository, stableVersion, imageDigest, findRelease, releaseFromTags, resolveRegistryTag, migrationCompatibility };
+module.exports = {
+  repository,
+  updaterRepository,
+  stableVersion,
+  imageDigest,
+  compareVersions,
+  findRelease,
+  releaseFromTags,
+  resolveRegistryTag,
+  migrationCompatibility,
+};
