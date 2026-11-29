@@ -1,0 +1,58 @@
+const assert = require("node:assert/strict");
+const { unlink } = require("node:fs/promises");
+const { createDocker } = require("/usr/local/share/inkframe-updater/updater/docker");
+const { createBackupStore } = require("/usr/local/share/inkframe-updater/updater/backup");
+const { createJobs } = require("/usr/local/share/inkframe-updater/updater/jobs");
+const { atomicWrite, openState } = require("/usr/local/share/inkframe-updater/updater/state");
+
+async function run() {
+  const [imageRepository, healthy, broken] = process.argv.slice(2);
+  const { UPDATE_DEPLOY_DIR: directory, UPDATE_COMPOSE_PROJECT: project, POSTGRES_DB: database, POSTGRES_USER: user } = process.env;
+  const docker = createDocker({ directory, project, database, user, imageRepository });
+  const baseline = await docker.inspectDeployment();
+  const uploads = "/uploads";
+  const resolve = (version, digest) => ({ version, digest, deployable: true });
+  let release = resolve("v1.0.1", healthy);
+  let maintenanceStarted;
+  const maintenanceDurations = [];
+  const jobs = createJobs({
+    docker, imageRepository, findRelease: async () => release, intervalMinutes: 1,
+    store: openState("/state/exercise.json"),
+    backups: createBackupStore({ directory: "/backups", uploads, database, user, docker }),
+    async maintenance(enabled) {
+      if (enabled) {
+        maintenanceStarted ??= Date.now();
+        await atomicWrite("/control/maintenance", "maintenance");
+      } else {
+        await unlink("/control/maintenance").catch((error) => { if (error.code !== "ENOENT") throw error; });
+        maintenanceDurations.push((Date.now() - maintenanceStarted) / 1000);
+        maintenanceStarted = undefined;
+      }
+    },
+  });
+  await jobs.check({ prefetch: false });
+  assert.equal((await jobs.getStatus()).prefetched, false);
+  await jobs.setCheckSettings({ scheduledCheckEnabled: true });
+  await jobs.check({ prefetch: true, scheduled: true });
+  assert.equal((await jobs.getStatus()).prefetched, true);
+  assert.equal((await docker.inspectDeployment()).appId, baseline.appId);
+  await jobs.submitUpgrade({ ...(await jobs.getStatus()).release, requestId: "healthy" });
+  await jobs.waitForIdle();
+  const upgraded = await jobs.getStatus();
+  assert.equal(upgraded.job.phase, "succeeded", JSON.stringify(upgraded.job));
+  assert.equal(upgraded.currentVersion, "v1.0.1");
+  assert.equal((await docker.inspectDeployment()).postgresId, baseline.postgresId);
+
+  release = resolve("v1.0.2", broken);
+  await jobs.check({ prefetch: false });
+  await jobs.submitUpgrade({ ...(await jobs.getStatus()).release, requestId: "broken" });
+  await jobs.waitForIdle();
+  const fallback = await jobs.getStatus();
+  assert.equal(fallback.job.phase, "rolled_back", JSON.stringify(fallback.job));
+  assert.equal(fallback.currentVersion, "v1.0.1");
+  assert.equal((await docker.inspectDeployment()).postgresId, baseline.postgresId);
+  console.log("Verified scheduled prefetch, app-only upgrade and rollback after data mutation");
+  console.log(`Fixture maintenance windows: upgrade ${maintenanceDurations[0].toFixed(1)}s, rollback ${maintenanceDurations[1].toFixed(1)}s`);
+}
+
+run().catch((error) => { console.error(error); process.exitCode = 1; });

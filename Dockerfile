@@ -3,12 +3,18 @@ FROM node:22-alpine
 # 构建元数据（CI 与本地发布时通过 --build-arg 注入）
 ARG VERSION=dev
 ARG REVISION=unknown
+ARG UPGRADE_COMPATIBLE_FROM
+ARG UPGRADE_COMPATIBLE_THROUGH
+ARG UPGRADE_COMPATIBILITY
 
 LABEL org.opencontainers.image.title="Field Notes Blog" \
       org.opencontainers.image.description="个人博客系统（Express + PostgreSQL）：多模板切换、Markdown/富文本编辑、MCP/CLI 远程管理" \
       org.opencontainers.image.source="https://github.com/rongtianjie/inkframe" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${REVISION}"
+      org.opencontainers.image.revision="${REVISION}" \
+      io.inkframe.upgrade.compatible-from="${UPGRADE_COMPATIBLE_FROM}" \
+      io.inkframe.upgrade.compatible-through="${UPGRADE_COMPATIBLE_THROUGH}" \
+      io.inkframe.upgrade.compatibility="${UPGRADE_COMPATIBILITY}"
 
 WORKDIR /app
 

@@ -1,0 +1,12 @@
+const { writeFileSync } = require("node:fs");
+const db = require("/app/src/db/pool");
+
+(async () => {
+  await db.query("UPDATE updater_fixture SET marker = 'changed'; CREATE TABLE updater_fixture_new (id int)");
+  writeFileSync("/app/uploads/fixture.txt", "changed");
+  writeFileSync("/app/uploads/new-file.txt", "new");
+  process.exit(2);
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(3);
+});

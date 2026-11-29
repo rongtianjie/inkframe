@@ -10,10 +10,12 @@ const authRoutes = require("./routes/auth");
 const { router: publicRoutes } = require("./routes/public");
 const adminRoutes = require("./routes/admin");
 const pageRoutes = require("./routes/pages");
+const { createMaintenanceMiddleware } = require("./updates/maintenance");
 
 function createApp() {
   const app = express();
   app.set("trust proxy", 1);
+  app.use(createMaintenanceMiddleware({ markerPath: process.env.INKFRAME_MAINTENANCE_FILE }));
 
   app.use(express.json({ limit: "4mb" }));
   app.use(express.urlencoded({ extended: true, limit: "4mb" }));
@@ -68,9 +70,21 @@ async function start() {
   await seed();
 
   const app = createApp();
-  app.listen(config.port, "0.0.0.0", () => {
+  const server = app.listen(config.port, "0.0.0.0", () => {
     console.log(`[server] Blog listening on http://0.0.0.0:${config.port}`);
   });
+  if (process.env.INKFRAME_MAINTENANCE_FILE) {
+    process.once("SIGTERM", () => {
+      const deadline = setTimeout(() => {
+        server.closeAllConnections();
+        process.exit(1);
+      }, 25000).unref();
+      server.close(() => {
+        clearTimeout(deadline);
+        process.exit(0);
+      });
+    });
+  }
 }
 
 if (require.main === module) {

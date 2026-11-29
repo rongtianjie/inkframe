@@ -153,3 +153,50 @@ public/templates/<template-id>/
 - `DOCKERHUB_TOKEN`：Docker Hub Access Token（需 Read & Write 权限）
 
 发布流程：更新 `package.json` 中的版本号 → 提交并推送 → `git tag v1.1.0 && git push origin v1.1.0`，工作流会自动推送 `v1.1.0`、`sha-<commit>` 与 `latest` 三个标签。
+
+## Docker Hub 部署的系统更新
+
+启用独立更新容器后，Admin → 系统更新可手动查版、开启定期检查和确认升级。手动检查只查版。定期检查默认关闭，打开后默认每 6 小时检查并预拉取高于当前版本的最新正式镜像。只有管理员确认升级才会备份并切换容器。
+
+### 首次启用
+
+先按现有升级流程部署含此功能的 Inkframe 版本，并在部署目录放置对应版本的两个 Compose 文件。配置 `.env`，已有部署的 `COMPOSE_PROJECT_NAME` 要与原项目名一致（用 `docker compose ls` 核对），以继续使用原数据卷。示例中的路径和域名需换成实际值。
+
+```dotenv
+COMPOSE_PROJECT_NAME=inkframe
+UPDATE_DEPLOY_DIR=/opt/inkframe
+UPDATE_ADMIN_ORIGIN=https://blog.example.com
+UPDATE_INTERNAL_TOKEN=<用 openssl rand -hex 32 生成>
+UPDATE_CHECK_INTERVAL_MINUTES=360
+```
+
+`UPDATE_ADMIN_ORIGIN` 填浏览器地址栏使用的协议、域名和端口（默认端口可省略），末尾不加斜杠。可选用 `UPDATER_TAG` 固定更新器自身的发布标签。更新容器持有 Docker socket 管理权限。
+
+在 `UPDATE_DEPLOY_DIR` 执行以下命令（部署目录需允许更新器写入 `.inkframe-update`）：
+
+```sh
+mkdir -p .inkframe-update
+test -f .inkframe-update/image.yml || printf 'services: {}\n' > .inkframe-update/image.yml
+docker compose -f docker-compose.hub.yml -f docker-compose.updater.yml \
+  -f .inkframe-update/image.yml --profile updates up -d --wait
+```
+
+日常 Compose 管理沿用同一工作目录、项目名及上述三个文件。第三个文件保存实际部署的镜像摘要。只停止定期查版时，在 Admin 关闭该设置即可。要停用整个更新器，先确认没有正在进行的升级或恢复，再停止 `updater`。如需卸下应用的更新配置，保留基础文件和镜像覆盖文件重新运行 Compose。
+
+### 备份和恢复
+
+Admin 确认升级后，应用先进入维护。更新器将数据库归档和上传文件归档存入项目的 `update_backups` 命名卷，再切换应用镜像。若新版可能修改了数据且验证失败，更新器恢复同一份备份和上一镜像。此功能要求只有本项目应用写入数据库及上传卷。升级前确认备份卷空间充足，并将需要长期保留的备份复制到宿主机之外。
+
+如果日志报告需要恢复，保持维护，修复磁盘、数据库或 Docker 故障后使用任务 ID 重试：
+
+```sh
+docker compose -f docker-compose.hub.yml -f docker-compose.updater.yml \
+  -f .inkframe-update/image.yml --profile updates exec updater \
+  node updater/server.js recover <job-id>
+```
+
+用同一文件栈执行 `logs updater` 查看任务 ID。可以用 `exec updater ls -l /backups` 列出备份，或用 `cp updater:/backups/<job-id> ./backup-<job-id>` 将一个备份复制出容器。备份包含应用数据，限制访问。待确认升级及恢复均已结束后，可清理不再需要的历史快照。清理时保留最近一次可用备份和任何待恢复任务引用的备份。
+
+开发环境可运行 `bash test/fixtures/updater/compose-test.sh` 演练升级和恢复。脚本启动独立 Compose 项目和临时本地镜像仓库，结束后清理测试资源。
+
+发布方可以在工作流中为已验证的来源版本声明 `UPGRADE_COMPATIBLE_FROM` 和 `UPGRADE_COMPATIBLE_THROUGH`（包含两端），或用 `UPGRADE_COMPATIBILITY=incompatible` 明确标记已知不兼容版本。变量会写入镜像标签，发布前应为该版本重新核对；缺失或不适用时由 Admin 进行额外风险确认。

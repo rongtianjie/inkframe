@@ -1,0 +1,40 @@
+services:
+  app:
+    environment:
+      INKFRAME_UPDATER_URL: http://updater:3579
+      INKFRAME_UPDATER_TOKEN: ${UPDATE_INTERNAL_TOKEN:?Set UPDATE_INTERNAL_TOKEN}
+      INKFRAME_ADMIN_ORIGIN: ${UPDATE_ADMIN_ORIGIN:?Set UPDATE_ADMIN_ORIGIN}
+      INKFRAME_MAINTENANCE_FILE: /inkframe-update/maintenance
+    volumes:
+      - update_control:/inkframe-update:ro
+    networks:
+      - default
+      - updates
+  updater:
+    profiles: [updates]
+    image: johnnyrong/inkframe-updater:${UPDATER_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      UPDATE_DEPLOY_DIR: ${UPDATE_DEPLOY_DIR:?Set UPDATE_DEPLOY_DIR}
+      UPDATE_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:?Set COMPOSE_PROJECT_NAME}
+      UPDATE_INTERNAL_TOKEN: ${UPDATE_INTERNAL_TOKEN:?Set UPDATE_INTERNAL_TOKEN}
+      UPDATE_CHECK_INTERVAL_MINUTES: ${UPDATE_CHECK_INTERVAL_MINUTES:-360}
+      POSTGRES_DB: ${POSTGRES_DB:-blog}
+      POSTGRES_USER: ${POSTGRES_USER:-blog}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${UPDATE_DEPLOY_DIR}:${UPDATE_DEPLOY_DIR}:ro
+      - ${UPDATE_DEPLOY_DIR}/.inkframe-update:${UPDATE_DEPLOY_DIR}/.inkframe-update
+      - update_state:/state
+      - update_backups:/backups
+      - update_control:/control
+      - uploads:/uploads
+    networks:
+      - updates
+
+networks:
+  updates:
+volumes:
+  update_state:
+  update_backups:
+  update_control:

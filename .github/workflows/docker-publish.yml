@@ -52,5 +52,20 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
+            UPGRADE_COMPATIBLE_FROM=${{ vars.UPGRADE_COMPATIBLE_FROM }}
+            UPGRADE_COMPATIBLE_THROUGH=${{ vars.UPGRADE_COMPATIBLE_THROUGH }}
+            UPGRADE_COMPATIBILITY=${{ vars.UPGRADE_COMPATIBILITY }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Publish updater image (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/updater/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            johnnyrong/inkframe-updater:latest
+            johnnyrong/inkframe-updater:${{ github.ref_name }}
+          cache-from: type=gha,scope=updater
+          cache-to: type=gha,mode=max,scope=updater

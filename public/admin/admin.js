@@ -200,6 +200,7 @@
       { id: "categories", label: "分类管理" },
       { id: "media", label: "媒体图片库" },
       { id: "account", label: "账号与安全" },
+      { id: "updates", label: "系统更新" },
     ];
 
     root.innerHTML = `
@@ -256,9 +257,110 @@
     else if (state.tab === "categories") renderCategoriesTab(main);
     else if (state.tab === "media") renderMediaTab(main);
     else if (state.tab === "account") renderAccountTab(main);
+    else if (state.tab === "updates") renderUpdatesTab(main);
   }
 
   /* ======================= 1. Posts List ======================= */
+
+  function renderUpdatesTab(main) {
+    const url = "/api/admin/updates";
+    const phases = {
+      queued: "等待处理", preparing: "准备镜像", awaiting_confirmation: "等待迁移风险确认", maintenance: "进入维护", backup: "备份中", switching: "切换镜像",
+      verifying: "验证新版", succeeded: "升级成功", failed: "升级已取消", rolling_back: "正在回滚",
+      rolled_back: "已回滚", recovery_required: "恢复失败，需要管理员处理",
+    };
+    const finalPhases = new Set(["succeeded", "failed", "rolled_back", "recovery_required"]);
+    let requestId;
+    main.innerHTML = `<section class="panel"><h2>系统更新</h2>
+      <p id="updates-status" role="status">正在读取更新状态…</p><div id="updates-controls"></div></section>`;
+    const status = main.querySelector("#updates-status");
+    const controls = main.querySelector("#updates-controls");
+    let tracking = false;
+    let busy = false;
+    let current;
+
+    function show(data) {
+      current = data;
+      if (!data.enabled) {
+        status.textContent = "更新组件未启用。";
+        controls.innerHTML = "";
+        return;
+      }
+      const job = data.job;
+      const active = data.busy || Boolean(job && !finalPhases.has(job.phase) && job.phase !== "awaiting_confirmation");
+      const blocked = active || job?.phase === "recovery_required";
+      const release = data.release;
+      status.textContent = [
+        `当前版本：${data.currentVersion || "未知"}`,
+        release ? `可用版本：${release.version}${data.prefetched ? "（已预拉取）" : ""}${release.deployable ? "" : "（当前平台不可部署）"}` : "暂无可用的新版本",
+        data.checkedAt ? `最近检查：${new Date(data.checkedAt).toLocaleString()}` : "",
+        data.checkError, job ? `升级 ${job.version}：${phases[job.phase] || job.phase}` : "",
+        job?.error, job?.recoveryError,
+      ].filter(Boolean).join(" · ");
+      controls.innerHTML = `
+        <p><label><input type="checkbox" id="scheduled-check" ${data.scheduledCheckEnabled ? "checked" : ""}
+          ${blocked ? "disabled" : ""}> 定期检查更新</label>（每 ${esc(data.intervalMinutes)} 分钟）</p>
+        <button class="btn" type="button" id="manual-check" ${blocked ? "disabled" : ""}>检查更新</button>
+        ${job?.phase === "awaiting_confirmation" && job.digest === release?.digest && job.baseline === release.baseline ? `<button class="btn btn-primary" type="button" id="confirm-update">确认迁移风险并升级</button>` : ""}
+        ${release?.deployable && (job?.phase !== "awaiting_confirmation" || job.digest !== release.digest || job.baseline !== release.baseline) ? `<button class="btn btn-primary" type="button" id="deploy-update" ${blocked ? "disabled" : ""}>升级到 ${esc(release.version)}</button>` : ""}
+      `;
+      controls.querySelector("#scheduled-check").onchange = (event) => act(async () => {
+        await api(url + "/settings", { method: "PUT", body: { scheduledCheckEnabled: event.target.checked } });
+        await refresh();
+      });
+      controls.querySelector("#manual-check").onclick = () => act(async () => show(await api(url + "/check", { method: "POST" })));
+      const deploy = controls.querySelector("#deploy-update");
+      if (deploy) deploy.onclick = () => {
+        if (!confirm(`升级到 ${release.version}？系统将先备份数据库和上传文件，期间网站会短暂不可用。`)) return;
+        act(async () => {
+          requestId ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          await api(url + "/deploy", { method: "POST", body: { version: release.version, digest: release.digest, baseline: release.baseline, requestId } });
+          requestId = null;
+          tracking = true;
+          await refresh();
+        });
+      };
+      const confirmUpgrade = controls.querySelector("#confirm-update");
+      if (confirmUpgrade) confirmUpgrade.onclick = () => {
+        const risk = job.compatibility === "incompatible" ? "此版本的数据库变更与旧版不兼容。" : "此版本的数据库回滚兼容性未知。";
+        if (!confirm(`${risk}失败时将从升级前的备份同时恢复数据库和上传文件。继续升级？`)) return;
+        act(async () => {
+          await api(url + "/deploy", {
+            method: "POST",
+            body: { version: job.version, digest: job.digest, baseline: job.baseline, requestId: job.requestId, acknowledgeRisk: true },
+          });
+          tracking = true;
+          await refresh();
+        });
+      };
+      tracking = active;
+      if (tracking) setTimeout(() => { if (main.isConnected && !busy) refresh(); }, 2500);
+    }
+
+    async function refresh() {
+      try {
+        show(await api(url));
+      } catch (error) {
+        status.textContent = tracking ? "更新期间暂时无法连接，正在重试…" : error.message;
+        if (tracking) setTimeout(() => { if (main.isConnected) refresh(); }, 2500);
+      }
+    }
+
+    async function act(action) {
+      if (busy) return;
+      busy = true;
+      controls.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
+      try {
+        await action();
+      } catch (error) {
+        if (current && !tracking) show(current);
+        toast(error.message);
+      } finally {
+        busy = false;
+      }
+    }
+    refresh();
+  }
 
   function renderPostsTab(main) {
     const inTrash = state.trashView;
